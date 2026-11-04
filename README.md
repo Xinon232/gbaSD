@@ -28,6 +28,7 @@ Omega checks and uses the SuperCard driver.
 | `tests/check_ram_code.py` | Checks a linked ELF: code that runs while the Omega kernel is mapped must not reach the game ROM |
 | `tests/build_check.sh` | Compiles the library in the default and the gbamp3 configuration |
 | `tests/host/` | Host tests of the SuperCard driver against a scripted card |
+| `tests/large_cards/` | Sparse SD card images of 32 GiB to 2 TiB (FAT32, exFAT, SD layout, files at the far end) and their host and emulator tests (`docs/large-cards.md`) |
 | `docs/` | How each driver works, its limits and a hardware test checklist |
 
 ## Using it
@@ -79,6 +80,8 @@ keeps its own `include/ffconf.h`. See `docs/fatfs.md`.
 `tests/fatfs/run.sh` runs the FatFs power-cut tests (FAT12, FAT16, FAT32
 and exFAT) in both switch configurations, in CI. `tests/exfat_kit/` lets
 an app's card tests run on exFAT cards (see its README).
+`tests/large_cards/` makes cards of 32 GiB to 2 TiB for the apps' emulator
+tests (see `docs/large-cards.md`).
 
 ## Testing
 
@@ -88,6 +91,12 @@ an app's card tests run on exFAT cards (see its README).
   scripted card (init, CSD and capacity, SDSC/SDHC addressing, every failing
   response, stop after a failed read, write status, retries and limits), in
   both configurations, with AddressSanitizer. Runs in CI.
+- `tests/large_cards/test_large_cards.py`: sparse exFAT cards of 60000 MiB
+  to 2 TiB − 8 MiB (128, 256 and 512 KiB clusters) and FAT32 cards of 32 GiB
+  and 2 TiB − 8 MiB, with files at the far end. Each is mounted, read, written,
+  renamed, deleted and remounted through FatFs, `diskio.c` and the SuperCard
+  driver on the host (CI, in `tests/fatfs/run.sh`), and through `cart_io` on
+  mGBA on all three cart models (needs libmgba-dev and devkitARM).
 - The apps run their exact ROMs on mGBA against `tests/models/*.h`: book
   import, editing, saving and music playback on each cart model, with failing,
   slow, write-protected and missing cards. The models are stricter than the

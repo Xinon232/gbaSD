@@ -27,6 +27,10 @@
  * the ROM become 03007FF4 and the BIOS IRQ vector points to a stub at the end
  * of the ROM that jumps through 03007FF4).
  * EZFO_TRACE=1 prints every SD command and, at exit, the CPU's PC.
+ * Large cards (gbaSD tests/large_cards): the cart takes a 32-bit LBA (two
+ * 16-bit registers) and the card's size never reaches the GBA, so any image
+ * up to 2 TiB works as it is; it is read and written in place (fseeko),
+ * never loaded into memory.
  * Not hardware proof: timings are synthetic. */
 #include <mgba/internal/arm/arm.h>
 #include <stdio.h>

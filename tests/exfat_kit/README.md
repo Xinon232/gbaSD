@@ -56,6 +56,12 @@ With gbaSD as a submodule in `gbasd/` (paths below are from the app's root):
    Volume('card.img').listdir('/app')   # [(name, is_dir, size, first_cluster, contiguous)]
    ```
 
+Whole-card images (MBR + one partition, as `tests/large_cards/card.py`
+makes them for 32 GiB to 2 TiB cards) work too. On exFAT every stand-in but
+mkfs works on them, and fsck checks the partition. FAT32 ones go to the real
+tools (`IMG@@OFFSET`, `fsck.fat` on the partition). `exfat_read.py` reads
+exFAT whole cards. See `docs/large-cards.md`.
+
 `mtools.py`'s docstring lists every option and variable. Supported are the
 options the apps' tests use; anything else stops with a message.
 

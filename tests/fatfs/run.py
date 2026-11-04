@@ -15,6 +15,10 @@ off (the four Butano apps' settings, every GBASD_FF_* switch off) and on
                            power cut at every sector write, FAT12/16/32 and
                            exFAT (no 8.3 alias left; fsck, mtools / exfat_read)
   5. ../exfat_kit/run.sh   the exFAT card-tool kit against the real mtools
+Then ../large_cards/test_large_cards.py --no-emu: sparse cards of 32 GiB to
+2 TiB (exFAT, FAT32) mounted, read at the far end, written, renamed,
+deleted through FatFs, diskio.c and the SuperCard driver (the emulator part:
+run test_large_cards.py itself).
 Then, once: growth_cut.py --unfixed must fail on FAT (R0.15's folder growth,
 GBASD_FF_FAT_STRETCH_FIX 0), remove_cut.py --unfixed must fail on FAT
 (R0.15's delete order, GBASD_FF_FAT_REMOVE_ORDER_FIX 0), and equivalence.py
@@ -23,7 +27,7 @@ without the app checkouts).
 
   python3 tests/fatfs/run.py [--quick]     (--quick: 512-byte cards only in
                                             growth_cut and remove_cut, no kit
-                                            self-test)
+                                            self-test, four large cards)
 Linux tools: gcc, g++, exfatprogs, dosfstools, mtools; a part whose tools
 are missing prints SKIP and is not run."""
 from pathlib import Path
@@ -68,6 +72,8 @@ def main():
                  + (['--quick'] if QUICK else []))
             if not QUICK:
                 step(f'[{cfg}] exFAT kit self-test', ['sh', R / 'tests' / 'exfat_kit' / 'run.sh'], env)
+    step('large cards, host part (exFAT 64 GiB .. 2 TiB, FAT32 32 GiB and 2 TiB)',
+         py + [R / 'tests' / 'large_cards' / 'test_large_cards.py', '--no-emu'] + (['--quick'] if QUICK else []))
     step('folder-growth power cut with R0.15\'s FAT order (must fail on FAT)',
          py + [HERE / 'growth_cut.py', '--unfixed', '--quick'])
     step('delete / rename power cut with R0.15\'s FAT delete order (must fail on FAT)',

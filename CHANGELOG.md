@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Large cards** (`tests/large_cards/`, see `docs/large-cards.md`):
+  `card.py` makes sparse whole-card images (MBR + FAT32 or exFAT, SD
+  Association layout) of 32 GiB to 2 TiB − 8 MiB, the largest SDXC card. It
+  places given files at the far end of the card. A 2 TiB exFAT card takes
+  under 1 MiB of disk. `test_large_cards.py` runs mount / list / read / write
+  / rename / delete / remount on 13 cards, on the host through the
+  SuperCard driver and on mGBA through `cart_io` on all three cart models.
+  - Cart models: an image above 4 GiB is an SDHC/SDXC card on the SuperCard
+    and EverDrive models, and their CSD C_SIZE is the image's size (up to
+    2 TiB). Before, the SuperCard model said 4 GiB for every SDHC card, so
+    an app's card-size check (gbamp3's 32 GiB limit) could not be tested.
+    Images up to 4 GiB behave as before.
+  - exFAT kit: `exfat_read.py` and the mtools stand-ins also take whole-card
+    images. FAT32 whole cards go to the real mtools at the partition's
+    offset.
+  - No library change: `src/` and `fatfs/` have no large-card limit.
 - **FatFs in gbaSD** (`fatfs/`, see `docs/fatfs.md`): the FatFs R0.15 the
   apps carry, one copy for all: `ff.c`, `ff.h`, `ffunicode.c`,
   `ffsystem.c`, the Butano apps' `diskio.c` / `diskio.h`, and

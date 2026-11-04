@@ -259,6 +259,12 @@ the switches off and on:
   no-regression check (sub-folder only; with 512-byte clusters a 225-character
   name, see the script).
 - `tests/exfat_kit/`: the exFAT card-tool kit's self-test (see its README).
+- `tests/large_cards/test_large_cards.py --no-emu`: sparse cards of 60000
+  MiB to 2 TiB − 8 MiB (exFAT with 128 / 256 / 512 KiB clusters, FAT32 32 GiB
+  and 2 TiB). FatFs with `diskio.c` and the SuperCard driver mounts each,
+  reads files at the far end, writes, renames and deletes near the end and
+  mounts again, in the configurations off, on and `FF_FS_EXFAT 0`. See
+  `docs/large-cards.md`, also for the apps' emulator tests on these cards.
 - `tests/fatfs/equivalence.py`: the comparison above (SKIP without the app
   checkouts).
 

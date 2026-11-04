@@ -3,6 +3,8 @@ tests/exfat, as copied into gbaplanner, gbawriter, gbavocab and gbareader):
 lists folders with each entry's size, first cluster and whether it is
 contiguous (NoFatChain) or uses a FAT chain, and reads files. A folder ends
 at its data length (as exFAT defines it), not at the end of its FAT chain.
+IMG is a partition (the volume at sector 0) or a whole card whose MBR's
+first partition is exFAT (type 07h, as tests/large_cards makes them).
   python3 exfat_read.py IMG [PATH]     prints the tree under PATH
   from exfat_read import Volume        Volume(img).listdir('/a'), .file('/a/b'), .find(...)"""
 import struct, sys
@@ -11,7 +13,11 @@ import struct, sys
 class Volume:
     def __init__(self, path):
         self.f = open(path, 'rb')
+        self.base = 0
         b = self.read(0, 512)
+        if b[3:11] != b'EXFAT   ' and b[510:512] == b'\x55\xaa' and b[446 + 4] == 0x07:
+            self.base = struct.unpack_from('<I', b, 446 + 8)[0] * 512   # a whole card: MBR, exFAT partition 1
+            b = self.read(0, 512)
         assert b[3:11] == b'EXFAT   ', 'not exFAT'
         self.sector = 1 << b[108]
         self.cluster = self.sector << b[109]
@@ -20,7 +26,7 @@ class Volume:
         self.root = struct.unpack_from('<I', b, 96)[0]
 
     def read(self, at, n):
-        self.f.seek(at)
+        self.f.seek(self.base + at)
         return self.f.read(n)
 
     def chain(self, first, size, contiguous):

@@ -28,6 +28,10 @@
  * SD_READONLY (every block write answers "write error"),
  * EDGBA_FAIL_READ (1-based data block that is never found) with
  * EDGBA_FAIL_COUNT, EDGBA_TRACE=1 (every command).
+ * Large cards (gbaSD tests/large_cards): an image above 4 GiB is an SDHC /
+ * SDXC card without SDHC too, and its CSD C_SIZE is the image's size (up to
+ * 2 TiB; smaller images keep the fixed CSD). 32-bit block addresses; the
+ * image is read and written in place (fseeko), never loaded into memory.
  * Not hardware proof: timings are synthetic. */
 #include <mgba/internal/arm/arm.h>
 #include <stdio.h>
@@ -151,7 +155,14 @@ static void ed_command(void) {
   case 2: { static const uint8_t cid[15] = {0x03, 'S', 'D', 'M', 'O', 'D', 'E', 'L', 0x10, 1, 2, 3, 4, 0x01, 0x6A}; ed_card_state = 2; ed_r2(cid); } return;
   case 3: { uint8_t r[6] = {3, (uint8_t)(ed_rca >> 8), (uint8_t)ed_rca, 0x05, 0x00, 0}; r[5] = (uint8_t)ed_crc7(r, 5); ed_card_state = 3; ed_respond(r, 6); } return;
   case 7: if ((arg >> 16) != ed_rca) { if (ed_card_state == 4) ed_card_state = 3; return; } ed_card_state = 4; ed_r1(7); return;
-  case 9: { uint8_t csd[15] = {0x40, 0x0E, 0x00, 0x32, 0x5B, 0x59, 0x00, 0x00, 0x1D, 0x8A, 0x7F, 0x80, 0x0A, 0x40, 0x00}; ed_r2(csd); } return;
+  case 9: {
+    uint8_t csd[15] = {0x40, 0x0E, 0x00, 0x32, 0x5B, 0x59, 0x00, 0x00, 0x1D, 0x8A, 0x7F, 0x80, 0x0A, 0x40, 0x00};
+    if (image_size > (0x1D8Aull + 1) * 524288) {   /* larger card: C_SIZE from the image (512 KiB units, minus 1) */
+      unsigned cs = (unsigned)(image_size / 524288 - 1);
+      csd[7] = (uint8_t)((cs >> 16) & 63); csd[8] = (uint8_t)(cs >> 8); csd[9] = (uint8_t)cs;
+    }
+    ed_r2(csd);
+  } return;
   case 18: case 25:
     if (ed_card_state != 4) ed_fail(86, "read/write command outside transfer state", cmd);
     if (!ed_bus4) ed_fail(87, "data command before the 4-bit bus (ACMD6)", cmd);
@@ -358,6 +369,10 @@ static void model_install(struct mCore *c) {
     sdimage = malloc(1); ed_present = 1;
   }
   sdhc = getenv("SDHC") != NULL; ed_v1 = getenv("SDV1") != NULL;
+  /* An image above 4 GiB is an SDHC / SDXC card even without SDHC (an SDSC
+   * byte address would not reach it); above 2 TiB (SDUC) is not modeled. */
+  if (image_size > 8192ull * 524288) sdhc = 1;
+  if (image_size > 0x400000ull * 524288) { fprintf(stderr, "EDGBA MODEL: SD image above 2 TiB (SDUC) not modeled\n"); exit(99); }
   if ((p = getenv("EDGBA_FAIL_READ"))) ed_fail_read = strtoul(p, 0, 0);
   if ((p = getenv("EDGBA_FAIL_COUNT"))) ed_fail_count = strtoul(p, 0, 0);
   ed_trace = getenv("EDGBA_TRACE") != NULL;

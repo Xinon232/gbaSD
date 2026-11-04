@@ -2,6 +2,10 @@
  * Any mode value is accepted (SD commands still need the SD interface bits);
  * a 16-bit ROM store while SDRAM writes are on stops the run (exit 39).
  * gbareader: the mode register may also carry the write-access bit (mode 7).
+ * SDHC=1: SDHC card (CMD8, HCS/CCS, block addressing, CSD v2); an image above
+ * 4 GiB is one without it, and its CSD C_SIZE is the image's size (up to
+ * 2 TiB, gbaSD tests/large_cards); up to 4 GiB the CSD says 4 GiB. The image
+ * is read and written in place (fseeko), never loaded into memory.
  * Actual ROM executes driver, FatFS, decoder and IRQ. No seeded guest buffers.
  * Serial CMD, 4-bit data latch including LDM bus reads. Explicit synthetic
  * costs: 5 cycles/halfword CMD/poll, 8 cycles/word data; not hardware proof.
@@ -35,6 +39,13 @@ static void finish_write(void){
  }
  write_offset+=512;
 }
+/* CSD v2 C_SIZE (512 KiB units, minus 1): 4 GiB (8191) for an image up to
+ * 4 GiB, as before; above, the image's own size (SDHC / SDXC up to 2 TiB), so
+ * the ROM sees the card's real block count. */
+static unsigned sd_csd_c_size(void){
+ if(image_size<=(8191+1)*524288ull)return 8191;
+ return (unsigned)(image_size/524288-1);
+}
 static unsigned crc7_test(const unsigned char*p,unsigned n){unsigned crc=0;for(unsigned j=0;j<n;j++)for(int bit=7;bit>=0;bit--){unsigned feedback=((crc>>6)^((p[j]>>bit)&1))&1;crc=((crc<<1)&127)^(feedback?9:0);}return (crc<<1)|1;}
 static void start_sector(void){
  sd_reads++;read_calls=0;delay_polls=configured_delay;
@@ -60,7 +71,7 @@ static void sd_command(void){
  case 9:
   memset(response,0,sizeof(response));response[0]=63;resp_count=136;
   if(getenv("SD_BAD_CSD")){response[1]=128;break;}
-  if(sdhc){response[1]=64;unsigned cs=8191;response[8]=(cs>>16)&63;response[9]=cs>>8;response[10]=cs;}
+  if(sdhc){response[1]=64;unsigned cs=sd_csd_c_size();response[8]=(cs>>16)&63;response[9]=cs>>8;response[10]=cs;}
   else{/* CSD v1: 2 GiB, READ_BL_LEN=10,C_SIZE=4095,C_SIZE_MULT=7. */response[6]=10;response[7]=3;response[8]=255;response[9]=192;response[10]=3;response[11]=128;}
   break;
  case 7:case 6:case 16:case 13:break;
@@ -129,6 +140,9 @@ static void sd_store16(struct ARMCore*c,uint32_t a,int16_t val,int*cycles){
 static void model_install(struct mCore*c){
  model_core=c;sdhc=getenv("SDHC")!=NULL;
  const char*p=getenv("SD_IMAGE");if(p&&*p){image_file=fopen(p,getenv("SD_ALLOW_INDEX_WRITES")?"r+b":"rb");if(!image_file)exit(37);fseeko(image_file,0,SEEK_END);image_size=ftello(image_file);rewind(image_file);sdimage=malloc(1);}
+ /* An image above 4 GiB is an SDHC / SDXC card (block addressing) even without SDHC; above 2 TiB (SDUC) is not modeled. */
+ if(image_size>(8191+1)*524288ull)sdhc=1;
+ if(image_size>0x400000ull*524288){fprintf(stderr,"SD image above 2 TiB (SDUC) not modeled\n");exit(48);}
  const char*d=getenv("SD_DELAY_POLLS");configured_delay=d?strtoul(d,0,0):0;d=getenv("SD_FAIL_READ");fail_read=d?strtoul(d,0,0):0;
  d=getenv("SD_FAIL_WRITE");fail_write=d?strtoul(d,0,0):0;
  struct ARMCore*cpu=c->cpu;original_memory=cpu->memory;cpu->memory.store32=sd_store32;cpu->memory.load32=sd_load32;cpu->memory.load16=sd_load16;cpu->memory.store16=sd_store16;cpu->memory.loadMultiple=sd_load_multiple;

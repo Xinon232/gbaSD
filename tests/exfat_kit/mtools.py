@@ -34,6 +34,11 @@ Environment:
                          line 'put PATH SIZE CLUSTER contiguous|fat-chain' per
                          file it puts
 
+A card can also be a whole-card image (MBR, exFAT partition; card.py of
+tests/large_cards makes them): every command but mkfs works on it, fsck on
+its partition. A whole FAT card goes to the real tools (mtools with
+IMG@@OFFSET, fsck.fat on the partition copied out).
+
 Supported (what the apps' tests use): mkfs.fat / mkfs.vfat -C -F -n -s -S
 IMG [KBLOCKS], mformat -i IMG -T -c, fsck.fat / fsck.vfat [-n] IMG, mmd [-D s],
 mcopy [-o -n -s -b -p -m -Q -v] (computer -> card, card -> computer, folders
@@ -41,7 +46,7 @@ with -s), mtype, mdir [-a -b], mattrib [+-][ahrs]... PATH and mattrib PATH,
 mdel, mren, and a '*' or '?' in the last part of an mdir / mdel / mcopy /
 mattrib card path. Output follows mtools 4: mdir -b '::/path' (folders with
 a '/'), mattrib '  A  SHR     ::/path'."""
-import fnmatch, os, shutil, subprocess, sys
+import fnmatch, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -64,14 +69,48 @@ def tool_path():
     return t
 
 
-def real():
-    """Runs the real tool of the same name (the next one on PATH)."""
+def real_exe():
     path = [p for p in os.environ.get('PATH', '').split(os.pathsep) if p and Path(p).resolve() != (HERE / 'bin').resolve()]
     path += ['/usr/sbin', '/sbin']
     exe = shutil.which(NAME, path=os.pathsep.join(path))
     if not exe:
         sys.exit(f'{NAME}: the real tool is not installed')
-    os.execv(exe, [exe] + sys.argv[1:])
+    return exe
+
+
+def real(args=None):
+    """Runs the real tool of the same name (the next one on PATH)."""
+    exe = real_exe()
+    os.execv(exe, [exe] + (sys.argv[1:] if args is None else args))
+
+
+def fat_card_offset(img):
+    """Byte offset of the FAT partition of a whole-card image (MBR, FAT
+    partition 1, as tests/large_cards makes them); None for anything else."""
+    try:
+        with open(img, 'rb') as f:
+            b = f.read(512)
+    except (OSError, TypeError):
+        return None
+    if b[510:512] != b'\x55\xaa' or b[0] in (0xEB, 0xE9) or b[446 + 4] not in (0x01, 0x04, 0x06, 0x0B, 0x0C, 0x0E):
+        return None
+    return int.from_bytes(b[446 + 8:446 + 12], 'little') * 512
+
+
+def real_fat_card(img, args):
+    """The real tool on a whole FAT card: mtools get IMG@@OFFSET, fsck.fat
+    the partition copied out sparsely."""
+    off = fat_card_offset(img)
+    if NAME not in FSCK:
+        real([f'{a}@@{off}' if a == img and i and args[i - 1] == '-i' else a for i, a in enumerate(args)])
+    sys.path.insert(0, str(HERE.parent / 'large_cards'))
+    import card
+    with tempfile.TemporaryDirectory(dir=Path(img).resolve().parent) as t:
+        part = str(Path(t) / 'part.img')
+        card.extract(img, part)
+        p = subprocess.run([real_exe()] + [part if a == img else a for a in args], capture_output=True, text=True)
+    sys.stdout.write((p.stdout + p.stderr).replace(part, img))
+    sys.exit(p.returncode)
 
 
 def options(args):
@@ -92,10 +131,21 @@ def options(args):
     return img, flags, pos, vals
 
 
+def whole_card(img):
+    """True for a whole-card image (MBR, exFAT partition 1, as
+    tests/large_cards makes them) rather than a bare volume."""
+    try:
+        with open(img, 'rb') as f:
+            b = f.read(512)
+    except OSError:
+        return False
+    return b[3:11] != b'EXFAT   ' and b[510:512] == b'\x55\xaa' and b[446 + 4] == 0x07
+
+
 def is_exfat(img):
     try:
         with open(img, 'rb') as f:
-            return f.read(11)[3:11] == b'EXFAT   '
+            return f.read(11)[3:11] == b'EXFAT   ' or whole_card(img)
     except OSError:
         return False
 
@@ -163,6 +213,14 @@ def matches(img, path):
 
 
 def fsck_card(img):
+    if whole_card(img):   # fsck.exfat checks a volume: the partition, copied out sparsely
+        sys.path.insert(0, str(HERE.parent / 'large_cards'))
+        import card
+        with tempfile.TemporaryDirectory(dir=Path(img).resolve().parent) as t:
+            part = Path(t) / 'part.img'
+            card.extract(img, part)
+            p = subprocess.run(['fsck.exfat', '-n', str(part)], capture_output=True, text=True)
+        return p.returncode, (p.stdout + p.stderr).replace(str(part), img)
     p = subprocess.run(['fsck.exfat', '-n', img], capture_output=True, text=True)
     return p.returncode, p.stdout + p.stderr
 
@@ -332,12 +390,16 @@ def main(name):
             real()
         return mformat(img, vals)
     if NAME in FSCK:
+        if pos and fat_card_offset(pos[-1]) is not None:
+            real_fat_card(pos[-1], args)
         if not pos or not is_exfat(pos[-1]):
             real()
         rc, out = fsck_card(pos[-1])
         layout_log(pos[-1])
         sys.stdout.write(out)
         sys.exit(rc)
+    if img and fat_card_offset(img) is not None:
+        real_fat_card(img, args)
     if not img or not is_exfat(img):
         real()
     if os.environ.get('EXFAT_FSCK') == '1':      # the card as the last run left it
