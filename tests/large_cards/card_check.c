@@ -1,7 +1,10 @@
 /* The large-card check, the same code on the host (host_card.c: gbaSD's
  * SuperCard driver on a scripted card) and on the GBA (rom_main.c: cart_io
  * on the emulator's cart models). Through FatFs and gbaSD's diskio.c it:
- * mounts the card, prints its geometry and free space, lists /LARGE, reads
+ * mounts the card, prints its geometry; with CARD_CHECK_HINT (the default)
+ * calls gbasd_alloc_hint(&fs, "/LARGE") (fatfs/alloc_hint.c); makes the first
+ * allocation after the mount (a new 1-byte file, synced, then deleted) and
+ * prints what it read and how long it took; prints free space, lists /LARGE, reads
  * every file card.py's standard tree put there (at the far end of the card)
  * and checks their bytes, writes a new file (more than two clusters, so the
  * write crosses cluster boundaries; on a card made with the filler kept it
@@ -9,6 +12,10 @@
  * /LARGE/DEL.BIN, unmounts, mounts again and checks it all once more.
  * Output lines (card.py parses them):
  *   mount fs=F cluster=B clusters=N data_lba=N
+ *   hint set=0|1 sectors=N calls=N ms=N cluster=N    (with CARD_CHECK_HINT)
+ *   first sectors=N calls=N ms=N lba=N     the first allocation: sectors read, read calls
+ *   mkdir wsectors=N wcalls=N ms=N         a new folder (/LARGE/NEWDIR, then deleted): sectors
+ *                                          written, write calls (dir_clear zeroes its cluster)
  *   free clusters=N
  *   ls D|F SIZE NAME
  *   lba NAME N             first sector of a file's data
@@ -17,7 +24,12 @@
 #include <stdio.h>
 #include <string.h>
 #include "ff.h"
+#include "alloc_hint.h"
 #include "card_check.h"
+
+#ifndef CARD_CHECK_HINT
+#define CARD_CHECK_HINT 1
+#endif
 
 #define HELLO "/LARGE/HELLO.TXT"
 #define LONGNAME "/LARGE/Long file name at the far end of the card.txt"
@@ -25,6 +37,8 @@
 #define DEL "/LARGE/DEL.BIN"
 #define NEWF "/LARGE/NEW.TXT"
 #define MOVED "/LARGE/SUB/Written near the end.txt"
+#define FIRST "/LARGE/FIRST.BIN"
+#define NEWDIR "/LARGE/NEWDIR"
 #define DATA_SIZE 300000u
 static const char hello_text[] = "Hello from the far end of the card.\n";
 static const char long_text[] = "A long name, read from a high LBA.\n";
@@ -111,9 +125,46 @@ static int check_files(int after) {
   return 0;
 }
 
+/* The first allocation after the mount (what an app's first save does): a new
+   file with one byte, synced; then it is deleted again. */
+static int first_alloc(void) {
+  unsigned long s0, c0, t0;
+  FRESULT r;
+  UINT w;
+#if CARD_CHECK_HINT
+  s0 = card_check_sectors; c0 = card_check_calls; t0 = card_check_ms();
+  int h = gbasd_alloc_hint(&fs, "/LARGE");
+  CHECK(h >= 0, "alloc_hint %d", h);
+  OUT("hint set=%d sectors=%lu calls=%lu ms=%lu cluster=%lu", h, card_check_sectors - s0, card_check_calls - c0,
+      card_check_ms() - t0, (unsigned long)fs.last_clst);
+#endif
+  s0 = card_check_sectors; c0 = card_check_calls; t0 = card_check_ms();
+  r = f_open(&f, FIRST, FA_WRITE | FA_CREATE_ALWAYS);
+  CHECK(r == FR_OK, "create %s %d", FIRST, (int)r);
+  r = f_write(&f, "1", 1, &w);
+  CHECK(r == FR_OK && w == 1, "write %s %d", FIRST, (int)r);
+  r = f_sync(&f);
+  CHECK(r == FR_OK, "sync %s %d", FIRST, (int)r);
+  OUT("first sectors=%lu calls=%lu ms=%lu lba=%llu", card_check_sectors - s0, card_check_calls - c0, card_check_ms() - t0,
+      lba_of(f.obj.sclust));
+  r = f_close(&f);
+  CHECK(r == FR_OK, "close %s %d", FIRST, (int)r);
+  r = f_unlink(FIRST);
+  CHECK(r == FR_OK, "delete %s %d", FIRST, (int)r);
+  /* A new folder: its cluster is cleared on the card (dir_clear) */
+  s0 = card_check_wsectors; c0 = card_check_wcalls; t0 = card_check_ms();
+  r = f_mkdir(NEWDIR);
+  CHECK(r == FR_OK, "mkdir %s %d", NEWDIR, (int)r);
+  OUT("mkdir wsectors=%lu wcalls=%lu ms=%lu", card_check_wsectors - s0, card_check_wcalls - c0, card_check_ms() - t0);
+  r = f_unlink(NEWDIR);
+  CHECK(r == FR_OK, "delete %s %d", NEWDIR, (int)r);
+  return 0;
+}
+
 int card_check(void (*out)(const char *)) {
   say = out;
   if (mount()) return 1;
+  if (first_alloc()) return 1;
   DWORD nfree;
   FATFS *pfs;
   FRESULT r = f_getfree("", &nfree, &pfs);

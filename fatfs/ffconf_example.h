@@ -321,6 +321,27 @@
 /  without a second path lookup (read-only file); FILINFO gains fstat and
 /  fclust, and on exFAT fsize also holds a folder's size. */
 
+/* GBASD_FF_MULTI_BUF (default 0) and GBASD_FF_MULTI_BUF_ATTR (default empty),
+/  e.g. #define GBASD_FF_MULTI_BUF 8 and
+/  #define GBASD_FF_MULTI_BUF_ATTR __attribute__((section(".sbss"))):
+/  n > 1: a static buffer of n sectors (n x 512 bytes) for multi-sector card
+/  access: the exFAT free-cluster search reads the allocation bitmap ahead
+/  into it (1, 2, 4, ... n sectors per disk_read), f_getfree reads n at a
+/  time, and dir_clear writes a new folder cluster's zeros n sectors per
+/  disk_write (FAT and exFAT; same order, so a power cut leaves the same
+/  states). 0: the window only, one sector per call (R0.15).
+/  GBASD_FF_MULTI_BUF_ATTR places it: Butano / devkitARM put .bss in IWRAM,
+/  so use __attribute__((section(".sbss"))) for EWRAM; gbamp3's .bss is in
+/  EWRAM already. See docs/fatfs.md (changes 6 and 8) for the gains. */
+
+/* GBASD_FF_FAST_EXFAT_FREE (default 1) is for tests only: 0 brings back
+/  R0.15's exFAT free-cluster search and f_getfree, bit by bit (the first
+/  allocation after a mount on a full 2 TiB card took 83 s on a SuperCard). */
+
+/* GBASD_FF_BIG_CLUSTERS (default 1) is for tests only: 0 brings back R0.15's
+/  16-bit FATFS.csize, which refuses exFAT volumes with 32 MiB clusters
+/  (FATFS is 4 bytes smaller). */
+
 /* GBASD_FF_FAT_STRETCH_FIX (default 1) is for tests only: 0 brings back
 /  R0.15's FAT folder growth (new cluster linked before it is cleared). */
 

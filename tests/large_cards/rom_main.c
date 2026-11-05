@@ -17,6 +17,26 @@
 #define RESULT_TEXT ((char *)0x0203F008)
 #define RESULT_MAX (0x1000 - 8 - 1)
 static unsigned used;
+
+/* Reads and writes counted around cart_io's cart_read / cart_write (linked with
+   -Wl,--wrap=cart_read,--wrap=cart_write). */
+unsigned long card_check_sectors, card_check_calls, card_check_wsectors, card_check_wcalls;
+unsigned __real_cart_write(const void *buffer, uint32_t lba, unsigned count);
+unsigned __wrap_cart_write(const void *buffer, uint32_t lba, unsigned count) {
+  card_check_wsectors += count; card_check_wcalls++;
+  return __real_cart_write(buffer, lba, count);
+}
+unsigned __real_cart_read(void *buffer, uint32_t lba, unsigned count);
+unsigned __wrap_cart_read(void *buffer, uint32_t lba, unsigned count) {
+  card_check_sectors += count; card_check_calls++;
+  return __real_cart_read(buffer, lba, count);
+}
+/* Timers 2 and 3 cascaded: 16.78 MHz / 1024 counts in timer 2, so one tick of timer 3 per 64 K of them. */
+unsigned long card_check_ms(void) {
+  uint16_t hi, lo;
+  do { hi = *(volatile uint16_t *)0x0400010C; lo = *(volatile uint16_t *)0x04000108; } while (hi != *(volatile uint16_t *)0x0400010C);
+  return (unsigned long)(((unsigned long long)hi << 16 | lo) * 1024u * 1000u / 16777216u);
+}
 static volatile unsigned vblanks;
 
 __attribute__((target("arm"), section(".iwram"), noinline)) static void irq(void) {
@@ -43,6 +63,10 @@ int main(void) {
   *(volatile uint16_t *)0x04000004 = 1 << 3;   /* DISPSTAT: VBlank IRQ */
   *(volatile uint16_t *)0x04000200 = 1;        /* IE: VBlank */
   *(volatile uint16_t *)0x04000208 = 1;        /* IME */
+  *(volatile uint16_t *)0x0400010A = 0; *(volatile uint16_t *)0x0400010E = 0;
+  *(volatile uint16_t *)0x04000108 = 0; *(volatile uint16_t *)0x0400010C = 0;
+  *(volatile uint16_t *)0x0400010E = 0x84;     /* TM3: cascade, on */
+  *(volatile uint16_t *)0x0400010A = 0x83;     /* TM2: 1/1024 clock, on */
   unsigned e = cart_sd_init();
   snprintf(line, sizeof line, "cart kind=%u init=%u", cart_kind, e);
   out(line);

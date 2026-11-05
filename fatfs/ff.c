@@ -1084,6 +1084,18 @@ static FRESULT sync_window (	/* Returns FR_OK or FR_DISK_ERR */
 #endif
 
 
+#if !FF_FS_READONLY && GBASD_FF_MULTI_BUF > 1
+/* gbaSD (GBASD_FF_MULTI_BUF): a buffer of that many sectors for multi-sector
+   disk_read / disk_write calls: the exFAT bitmap search reads ahead into it
+   (find_bitmap, f_getfree) and dir_clear writes a new folder cluster's zeros
+   from it. Only valid during one such call. */
+#if FF_FS_REENTRANT && FF_VOLUMES > 1
+#error GBASD_FF_MULTI_BUF: one buffer for all volumes, not with FF_FS_REENTRANT
+#endif
+static BYTE gbasd_mbuf[GBASD_FF_MULTI_BUF * FF_MAX_SS] __attribute__((aligned(4))) GBASD_FF_MULTI_BUF_ATTR;
+#endif
+
+
 static FRESULT move_window (	/* Returns FR_OK or FR_DISK_ERR */
 	FATFS* fs,		/* Filesystem object */
 	LBA_t sect		/* Sector LBA to make appearance in the fs->win[] */
@@ -1307,6 +1319,151 @@ static FRESULT put_fat (	/* FR_OK(0):succeeded, !=0:error */
 /* exFAT: Accessing FAT and Allocation Bitmap                            */
 /*-----------------------------------------------------------------------*/
 
+#if GBASD_FF_FAST_EXFAT_FREE
+/* gbaSD (GBASD_FF_FAST_EXFAT_FREE): a faster search of the allocation bitmap.
+   exFAT keeps no free-space hint on the card, so the first allocation after a
+   mount scans the bitmap from cluster 2: on a nearly full 2 TiB card with
+   128 KiB clusters that was the whole 2 MiB bitmap, bit by bit through the
+   window (a minute on the GBA). Here 8 or 32 clusters are taken at a time
+   when they are all in use (or, while a run is counted, all free), so a
+   sector of used clusters costs about 128 word compares instead of 4096 bit
+   steps. With GBASD_FF_MULTI_BUF > 1, sectors the window does not hold
+   are read into gbasd_mbuf, several per disk_read: the first one through the
+   window as before, then 2, 4, ... up to GBASD_FF_MULTI_BUF at a time
+   (a search that ends in the next sector reads no more than R0.15). The window
+   is flushed first if dirty (as move_window would do), the sector in the
+   window is always read from the window, and gbasd_mbuf is only valid during one
+   call (nothing is cached across calls), so neither can be stale.
+   Same result as R0.15 bit by bit, except that a run of free clusters no
+   longer goes on from the last cluster to cluster 2 (R0.15 could return a
+   block past the end of the volume for f_expand). */
+#if defined(__GNUC__)
+typedef DWORD __attribute__((__may_alias__)) bm_word;
+#define BM_WORDS 1
+#else
+#define BM_WORDS 0
+#endif
+
+typedef struct {
+	LBA_t sect;	/* First sector in gbasd_mbuf */
+	UINT n;		/* Sectors in gbasd_mbuf (0: none) */
+	UINT next;	/* Sectors the next read takes (1: through the window) */
+} bm_span;
+
+/* Data of bitmap sector sect: the window if it holds it, else gbasd_mbuf or the window. 0: disk error */
+static const BYTE* bm_sector (
+	FATFS* fs,
+	LBA_t sect,
+	bm_span* sp
+)
+{
+	if (sect == fs->winsect) return fs->win;	/* The window may hold changes not on the card yet */
+#if GBASD_FF_MULTI_BUF > 1
+	if (sp->n && sect - sp->sect < sp->n) return gbasd_mbuf + (UINT)(sect - sp->sect) * SS(fs);
+	{
+		LBA_t end = fs->bitbase + ((fs->n_fatent - 2) + (DWORD)SS(fs) * 8 - 1) / ((DWORD)SS(fs) * 8);	/* End of the bitmap */
+		UINT n = (end - sect < sp->next) ? (UINT)(end - sect) : sp->next;
+
+		if (sp->next < GBASD_FF_MULTI_BUF) sp->next = (sp->next * 2 < GBASD_FF_MULTI_BUF) ? sp->next * 2 : GBASD_FF_MULTI_BUF;
+		if (n > 1) {
+			if (sync_window(fs) != FR_OK) return 0;	/* The card gets the window's changes first */
+			sp->n = 0;
+			if (disk_read(fs->pdrv, gbasd_mbuf, sect, n) != RES_OK) return 0;
+			sp->sect = sect; sp->n = n;
+			return gbasd_mbuf;
+		}
+	}
+#else
+	(void)sp;
+#endif
+	if (move_window(fs, sect) != FR_OK) return 0;
+	return fs->win;
+}
+
+
+/*--------------------------------------*/
+/* Find a contiguous free cluster block */
+/*--------------------------------------*/
+
+static DWORD find_bitmap (	/* 0:Not found, 2..:Cluster block found, 0xFFFFFFFF:Disk error */
+	FATFS* fs,	/* Filesystem object */
+	DWORD clst,	/* Cluster number to scan from */
+	DWORD ncl	/* Number of contiguous clusters to find (1..) */
+)
+{
+	const DWORD nbit = fs->n_fatent - 2;	/* Bits in the bitmap */
+	const DWORD sbits = (DWORD)SS(fs) * 8;	/* Bits in a sector */
+	const BYTE* p;
+	DWORD val, scl, ctr, stop, lim;
+	UINT i;
+	BYTE b, pass2 = 0;
+#if BM_WORDS
+	BYTE words;
+#endif
+	bm_span sp;
+
+
+	sp.n = 0; sp.next = 1;
+	clst -= 2;	/* The first bit in the bitmap corresponds to cluster #2 */
+	if (clst >= nbit) clst = 0;
+	val = scl = clst; ctr = 0;
+	stop = nbit;	/* 1st pass: clst..nbit-1; 2nd pass: 0..clst-1 */
+	for (;;) {
+		p = bm_sector(fs, fs->bitbase + val / sbits, &sp);
+		if (!p) return 0xFFFFFFFF;
+#if BM_WORDS
+		words = ((size_t)p & 3) == 0;	/* Word compares need an aligned sector */
+#endif
+		lim = (val / sbits + 1) * sbits;	/* End of this sector, or of the pass */
+		if (lim > stop) lim = stop;
+		while (val < lim) {
+			i = val / 8 % SS(fs);
+			if ((val & 7) == 0 && lim - val >= 8) {	/* A whole byte */
+				b = p[i];
+				if (b == 0xFF) {	/* 8 in use: a run starts after them */
+					do {
+						val += 8; i++;
+#if BM_WORDS
+						if (words && (i & 3) == 0) {	/* then 32 at a time */
+							while (lim - val >= 32 && *(const bm_word*)(p + i) == 0xFFFFFFFF) { val += 32; i += 4; }
+						}
+#endif
+					} while (lim - val >= 8 && p[i] == 0xFF);
+					scl = val; ctr = 0;
+					continue;
+				}
+				if (b == 0) {		/* 8 free */
+					do {
+						if (ctr + 8 >= ncl) return scl + 2;	/* The run is long enough in this byte */
+						ctr += 8; val += 8; i++;
+#if BM_WORDS
+						if (words && (i & 3) == 0) {
+							while (lim - val >= 32 && *(const bm_word*)(p + i) == 0) {
+								if (ctr + 32 >= ncl) return scl + 2;
+								ctr += 32; val += 32; i += 4;
+							}
+						}
+#endif
+					} while (lim - val >= 8 && p[i] == 0);
+					continue;
+				}
+			}
+			if (p[i] & (1 << (val & 7))) {	/* One cluster: in use */
+				scl = ++val; ctr = 0;
+			} else {						/* free */
+				val++;
+				if (++ctr == ncl) return scl + 2;
+			}
+		}
+		if (val == stop) {	/* End of the pass */
+			if (pass2 || clst == 0) return 0;	/* All clusters scanned */
+			pass2 = 1; stop = clst;
+			val = scl = 0; ctr = 0;	/* gbaSD: a run does not go on from the last cluster to cluster 2 */
+		}
+	}
+}
+
+#else
 /*--------------------------------------*/
 /* Find a contiguous free cluster block */
 /*--------------------------------------*/
@@ -1345,6 +1502,7 @@ static DWORD find_bitmap (	/* 0:Not found, 2..:Cluster block found, 0xFFFFFFFF:D
 		} while (++i < SS(fs));
 	}
 }
+#endif /* GBASD_FF_FAST_EXFAT_FREE */
 
 
 /*----------------------------------------*/
@@ -1707,6 +1865,15 @@ static FRESULT dir_clear (	/* Returns FR_OK or FR_DISK_ERR */
 		szb /= SS(fs);		/* Bytes -> Sectors */
 		for (n = 0; n < fs->csize && disk_write(fs->pdrv, ibuf, sect + n, szb) == RES_OK; n += szb) ;	/* Fill the cluster with 0 */
 		ff_memfree(ibuf);
+	} else
+#endif
+#if GBASD_FF_MULTI_BUF > 1
+	if (fs->csize > 1) {	/* gbaSD (GBASD_FF_MULTI_BUF): GBASD_FF_MULTI_BUF zero sectors per disk_write, in order */
+		memset(gbasd_mbuf, 0, sizeof gbasd_mbuf);
+		for (n = 0; n < fs->csize; n += szb) {
+			szb = (fs->csize - n < GBASD_FF_MULTI_BUF) ? (UINT)(fs->csize - n) : GBASD_FF_MULTI_BUF;
+			if (disk_write(fs->pdrv, gbasd_mbuf, sect + n, szb) != RES_OK) break;
+		}
 	} else
 #endif
 	{
@@ -3645,8 +3812,14 @@ static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
 		fs->n_fats = fs->win[BPB_NumFATsEx];			/* Number of FATs */
 		if (fs->n_fats != 1) return FR_NO_FILESYSTEM;	/* (Supports only 1 FAT) */
 
+#if GBASD_FF_BIG_CLUSTERS
+		/* gbaSD: clusters up to 32 MiB (the exFAT limit: sector and cluster shifts add up to 25 at most) */
+		if (fs->win[BPB_BytsPerSecEx] + fs->win[BPB_SecPerClusEx] > 25) return FR_NO_FILESYSTEM;
+		fs->csize = (DWORD)1 << fs->win[BPB_SecPerClusEx];	/* Cluster size */
+#else
 		fs->csize = 1 << fs->win[BPB_SecPerClusEx];		/* Cluster size */
 		if (fs->csize == 0)	return FR_NO_FILESYSTEM;	/* (Must be 1..32768 sectors) */
+#endif
 
 		nclst = ld_dword(fs->win + BPB_NumClusEx);		/* Number of clusters */
 		if (nclst > MAX_EXFAT) return FR_NO_FILESYSTEM;	/* (Too many clusters) */
@@ -3656,7 +3829,11 @@ static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
 		fs->volbase = bsect;
 		fs->database = bsect + ld_dword(fs->win + BPB_DataOfsEx);
 		fs->fatbase = bsect + ld_dword(fs->win + BPB_FatOfsEx);
+#if GBASD_FF_BIG_CLUSTERS
+		if (maxlba < (QWORD)fs->database + (QWORD)nclst * fs->csize) return FR_NO_FILESYSTEM;	/* (gbaSD: in 64 bits) */
+#else
 		if (maxlba < (QWORD)fs->database + nclst * fs->csize) return FR_NO_FILESYSTEM;	/* (Volume size must not be smaller than the size required) */
+#endif
 		fs->dirbase = ld_dword(fs->win + BPB_RootClusEx);
 
 		/* Get bitmap location and check if it is contiguous (implementation assumption) */
@@ -5034,6 +5211,46 @@ FRESULT f_getfree (
 			} else {
 #if FF_FS_EXFAT
 				if (fs->fs_type == FS_EXFAT) {	/* exFAT: Scan allocation bitmap */
+#if GBASD_FF_FAST_EXFAT_FREE
+					/* gbaSD (GBASD_FF_FAST_EXFAT_FREE): 32 bits at a time where they are all in use or
+					   all free, the sectors through bm_sector (as find_bitmap). With no allocation
+					   hint yet (exFAT, after a mount) the first free cluster's word becomes the hint:
+					   a search from there finds what a search from cluster 2 finds, without reading
+					   the bitmap again. */
+					const BYTE* p;
+					DWORD w, at, first = 0;
+					bm_span sp;
+
+					sp.n = 0; sp.next = GBASD_FF_MULTI_BUF;	/* The whole bitmap: full reads at once */
+					clst = fs->n_fatent - 2;	/* Number of clusters */
+					sect = fs->bitbase;			/* Bitmap sector */
+					do {
+						p = bm_sector(fs, sect++, &sp);
+						if (!p) { res = FR_DISK_ERR; break; }
+						for (i = 0; i < SS(fs) && clst; ) {
+							at = fs->n_fatent - 2 - clst;	/* Bit of p[i] */
+#if BM_WORDS
+							if (clst >= 32 && ((size_t)(p + i) & 3) == 0) {	/* 32 clusters */
+								w = ~*(const bm_word*)(p + i);
+								i += 4; clst -= 32;
+							} else
+#endif
+							{	/* 8 clusters, or the last ones */
+								w = (BYTE)~p[i++];
+								if (clst < 8) { w &= (1u << clst) - 1; clst = 0; } else { clst -= 8; }
+							}
+							if (w && !nfree) first = at;
+							if (w == 0xFFFFFFFF) {
+								nfree += 32;
+							} else {
+								while (w) { nfree++; w &= w - 1; }	/* Count the free ones */
+							}
+						}
+					} while (clst);
+					if (res == FR_OK && nfree && (fs->last_clst < 2 || fs->last_clst >= fs->n_fatent)) {
+						fs->last_clst = first + 2;	/* gbaSD: the search starts at the first free cluster's word */
+					}
+#else
 					BYTE bm;
 					UINT b;
 
@@ -5051,6 +5268,7 @@ FRESULT f_getfree (
 						}
 						i = (i + 1) % SS(fs);
 					} while (clst);
+#endif
 				} else
 #endif
 				{	/* FAT16/32: Scan WORD/DWORD FAT entries */

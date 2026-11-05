@@ -16,11 +16,20 @@ goes near the end too):
      (also with the kernel's in-game IRQ hook) and EverDrive models;
      once, the SuperCard model of gbaSD 9cc52f8 must fail the CSD check
      (it reported 4 GiB for every SDHC card);
-after every run: RESULT PASS, reads and writes reached the last 1 % of the
+card_check.c makes the first allocation after the mount (after
+gbasd_alloc_hint(&fs, "/LARGE"), fatfs/alloc_hint.c) and reports what it read;
+on exFAT, with the hint, at most FIRST_MAX sectors (hint + allocation). The
+host also runs R0.15's search (GBASD_FF_FAST_EXFAT_FREE 0) and the fast one
+without the hint (window only, 8-sector buffer) for the table printed at the end.
+After every run: RESULT PASS, reads and writes reached the last 1 % of the
 card, fsck clean, the new file read back without FatFs, /LARGE/DEL.BIN gone.
 
-  python3 tests/large_cards/test_large_cards.py [--quick] [--no-emu] [--only NAME,...] [--keep DIR]
+  python3 tests/large_cards/test_large_cards.py [--quick] [--no-emu] [--timing] [--only NAME,...] [--keep DIR]
     --quick   exfat-64g, exfat-2t-sda, fat32-32g, fat32-2t only
+    --timing  also ROMs with R0.15's free-cluster search, with the fast one
+              without gbasd_alloc_hint (window only; 8-sector buffer in EWRAM),
+              and with GBASD_FF_MULTI_BUF 4 / 8 / 32 (folder clearing), on the
+              SuperCard, Omega and EverDrive models (exFAT)
     --keep    leave the cards (after the runs) in DIR
 Env LARGE_CARDS_TMP: where the sparse cards go (default: the system's temp
 folder; needs sparse files and about 1 GiB free)."""
@@ -40,6 +49,13 @@ GBAFIX = Path(os.environ.get('DEVKITPRO', '/opt/devkitpro')) / 'tools' / 'bin' /
 MOVED = '/LARGE/SUB/Written near the end.txt'
 EMU_MODELS = {'supercard': ([], {'SDHC': '1'}), 'omega': (['-DEZFO_MODEL'], {}),
               'omega-irq-hook': (['-DEZFO_MODEL'], {'EZFO_IRQ_HOOK': '1'}), 'everdrive': (['-DEDGBA_MODEL'], {'SDHC': '1'})}
+# --timing: ROMs with R0.15's search and with the fast search without the hint,
+# on these models and exFAT cards (the default ROM: fast search with the hint)
+EWRAM_BUF = '-DGBASD_FF_MULTI_BUF_ATTR=__attribute__((section(".sbss")))'
+TIMING_ROMS = {'r015': ['-DGBASD_FF_FAST_EXFAT_FREE=0', '-DCARD_CHECK_HINT=0'], 'fast-nohint': ['-DCARD_CHECK_HINT=0'],
+               'fast-nohint-buf8': ['-DCARD_CHECK_HINT=0', '-DGBASD_FF_MULTI_BUF=8', EWRAM_BUF],
+               'buf4': ['-DGBASD_FF_MULTI_BUF=4', EWRAM_BUF], 'buf8': ['-DGBASD_FF_MULTI_BUF=8', EWRAM_BUF], 'buf32': ['-DGBASD_FF_MULTI_BUF=32', EWRAM_BUF]}
+TIMING_MODELS = ('supercard', 'omega', 'everdrive')
 failures = []
 
 
@@ -64,7 +80,7 @@ def parse(out):
             d['ls'].append(line[3:])
         elif w[0] == 'RESULT':
             d['result'] = line
-        elif w[0] in ('init', 'host', 'model', 'csd', 'mount'):
+        elif w[0] in ('init', 'host', 'model', 'csd', 'mount', 'hint', 'first', 'mkdir'):
             d.setdefault(w[0], {}).update(x.split('=', 1) for x in w[1:] if '=' in x)
     return d
 
@@ -105,24 +121,40 @@ def judge(label, img, out, writes_key, extra=()):
         print(f'   ok {label}', flush=True)
 
 
+# Host builds: the configurations judged (FatFs off / on / FAT only, gbaSD's defaults:
+# fast free-cluster search, card_check calls gbasd_alloc_hint) and, for the
+# first-allocation numbers, R0.15's search (GBASD_FF_FAST_EXFAT_FREE 0) and the
+# fast search without the hint, with the window only and with an 8-sector buffer.
+HOST_CFGS = {'off': ('off', []), 'on': ('on', []), 'fat-only': ('off', []),
+             'r015': ('off', ['-DGBASD_FF_FAST_EXFAT_FREE=0', '-DCARD_CHECK_HINT=0']),
+             'r015-hint': ('off', ['-DGBASD_FF_FAST_EXFAT_FREE=0']),
+             'fast-nohint': ('off', ['-DCARD_CHECK_HINT=0']),
+             'fast-nohint-buf8': ('off', ['-DCARD_CHECK_HINT=0', '-DGBASD_FF_MULTI_BUF=8']),
+             'fast-hint-buf8': ('off', ['-DGBASD_FF_MULTI_BUF=8']),
+             'small-clusters': ('off', ['-DGBASD_FF_BIG_CLUSTERS=0'])}
+FIRST_CFGS = ('r015', 'r015-hint', 'fast-nohint', 'fast-nohint-buf8', 'off', 'fast-hint-buf8')
+BIG = 32 * card.MiB   # clusters of this size: FatFs with GBASD_FF_BIG_CLUSTERS 0 must refuse the card
+FIRST_MAX = 300   # sectors the first allocation after a mount may read with the hint (exFAT)
+
+
 def build_host(t):
-    """host_card per FatFs configuration: {'off': exe, 'on': exe, 'fat-only': exe}."""
+    """host_card per configuration (HOST_CFGS): {name: exe}."""
     s = (R / 'src' / 'supercard_driver.c').read_text()
     a = s.index('void write_supercard_mode(')
     b = s.index('void set_supercard_mode(', a)
     drv = Path(t) / 'supercard_host.c'
     drv.write_text(s[:a] + 'void write_supercard_mode(uint16_t m){(void)m;}\n' + s[b:])
     exes = {}
-    for cfg in ('off', 'on', 'fat-only'):
-        conf = ffbuild.make_conf(Path(t) / cfg, 'off' if cfg == 'fat-only' else cfg, mkfs=False)
+    for cfg, (base, defs) in HOST_CFGS.items():
+        conf = ffbuild.make_conf(Path(t) / cfg, base, mkfs=False)
         if cfg == 'fat-only':
             h = conf / 'ffconf.h'
             h.write_text(ffbuild.sub(h.read_text(), 'FF_FS_EXFAT', 0))
         exe = Path(t) / f'host_card-{cfg}'
-        cmd = ['gcc', '-std=gnu11', '-O1', '-g', *ffbuild.SAN, '-fwrapv', '-DSDDRV_TIMEOUT_MULT=4096', f'-I{R / "include"}',
+        cmd = ['gcc', '-std=gnu11', '-O1', '-g', *ffbuild.SAN, '-fwrapv', '-DSDDRV_TIMEOUT_MULT=4096', *defs, f'-I{R / "include"}',
                f'-I{R / "fatfs"}', f'-I{conf}', f'-I{HERE}', str(drv), str(R / 'src' / 'crc.c'), str(R / 'fatfs' / 'diskio.c'),
-               str(R / 'fatfs' / 'ff.c'), str(R / 'fatfs' / 'ffunicode.c'), str(HERE / 'card_check.c'), str(HERE / 'host_card.c'),
-               '-o', str(exe)]
+               str(R / 'fatfs' / 'ff.c'), str(R / 'fatfs' / 'ffunicode.c'), str(R / 'fatfs' / 'alloc_hint.c'),
+               str(HERE / 'card_check.c'), str(HERE / 'host_card.c'), '-o', str(exe)]
         p = subprocess.run(cmd, capture_output=True, text=True)
         if p.returncode:
             sys.exit(f'build failed: {" ".join(cmd)}\n{p.stdout}{p.stderr}')
@@ -130,14 +162,15 @@ def build_host(t):
     return exes
 
 
-def build_rom(t):
-    """The GBA ROM (gbaSD's default configuration: Thumb, ROM; FatFs off), or None."""
+def build_rom(t, name='rom', defs=()):
+    """The GBA ROM (gbaSD's default configuration: Thumb, ROM; FatFs off; defs: -D options), or None."""
     cc = Path(DEVKITARM) / 'bin' / 'arm-none-eabi-gcc'
     if not cc.exists() or not GBAFIX.exists():
         return None
-    t = Path(t)
+    t = Path(t) / name
+    t.mkdir(parents=True, exist_ok=True)
     conf = ffbuild.make_conf(t / 'rom-conf', 'off', mkfs=False)
-    flags = ['-mcpu=arm7tdmi', '-mthumb-interwork', '-mthumb', '-O2', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
+    flags = ['-mcpu=arm7tdmi', '-mthumb-interwork', '-mthumb', '-O2', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *defs,
              f'-I{R / "include"}', f'-I{R / "fatfs"}', f'-I{conf}', f'-I{HERE}']
     objs = []
     for s in sorted((R / 'src').glob('*.s')):
@@ -145,9 +178,9 @@ def build_rom(t):
         subprocess.run([str(cc), *flags, '-x', 'assembler-with-cpp', '-c', str(s), '-o', str(o)], check=True)
         objs.append(str(o))
     srcs = [*sorted((R / 'src').glob('*.c')), R / 'fatfs' / 'ff.c', R / 'fatfs' / 'ffunicode.c', R / 'fatfs' / 'diskio.c',
-            HERE / 'card_check.c', HERE / 'rom_main.c']
+            R / 'fatfs' / 'alloc_hint.c', HERE / 'card_check.c', HERE / 'rom_main.c']
     elf, rom = t / 'large_cards.elf', t / 'large_cards.gba'
-    p = subprocess.run([str(cc), *flags, '-specs=gba.specs', *map(str, srcs), *objs, '-o', str(elf)], capture_output=True, text=True)
+    p = subprocess.run([str(cc), *flags, '-specs=gba.specs', '-Wl,--wrap=cart_read,--wrap=cart_write', *map(str, srcs), *objs, '-o', str(elf)], capture_output=True, text=True)
     if p.returncode:
         sys.exit(f'ROM build failed:\n{p.stdout}{p.stderr}')
     subprocess.run([str(Path(DEVKITARM) / 'bin' / 'arm-none-eabi-objcopy'), '-O', 'binary', str(elf), str(rom)], check=True)
@@ -166,6 +199,26 @@ def build_runner(t, name, defines, model_dir=None):
     if p.returncode:
         sys.exit(f'runner build failed:\n{p.stdout}{p.stderr}')
     return exe
+
+
+def report(first, emu_ms, mkdirs):
+    """The first allocation after a mount, per card: sectors read (hint + allocation) and read calls;
+    a new folder: sectors written (write calls)."""
+    if first:
+        print('First allocation after a mount (host, filler kept): sectors read by gbasd_alloc_hint + by the allocation, '
+              '(disk_read calls)')
+        print('   ' + f'{"card":15s}' + ''.join(f'{c:>20s}' for c in FIRST_CFGS))
+        for name, row in first.items():
+            print('   ' + f'{name:15s}' + ''.join(f'{(f"{row[c][0]}+{row[c][1]} ({row[c][2]})" if c in row else "-"):>20s}'
+                                                  for c in FIRST_CFGS))
+    if mkdirs:
+        print('New folder (host): sectors written (disk_write calls), window only / GBASD_FF_MULTI_BUF 8')
+        for name, row in mkdirs.items():
+            print(f'   {name:15s} ' + ' / '.join(f'{row[c][0]} ({row[c][1]})' for c in ('off', 'fast-hint-buf8') if c in row))
+    if emu_ms:
+        print('Emulator: ms in gbasd_alloc_hint + the first allocation; ms for a new folder')
+        for name, row in emu_ms.items():
+            print(f'   {name:15s} ' + ', '.join(f'{m} {r}: {h}+{f} ms, mkdir {k} ms' for (m, r), (h, f, k) in sorted(row.items())))
 
 
 def have_mgba():
@@ -192,8 +245,12 @@ def main():
         os.environ.setdefault('LARGE_CARDS_BUILD', str(t / 'build'))
         hosts = build_host(t)
         rom = runners = None
+        first, emu_ms, roms, mkdirs = {}, {}, {}, {}
         if emu:
             rom = build_rom(t)
+            roms['default'] = rom
+            if '--timing' in a and rom:
+                roms.update({n: build_rom(t, n, d) for n, d in TIMING_ROMS.items()})
             if rom is None or not have_mgba():
                 print('SKIP: emulator part (needs devkitARM and libmgba-dev)')
                 rom = None
@@ -214,25 +271,52 @@ def main():
                 fail(f'{name}: {b}')
             if not bad:
                 print(f'   ok {name}: card.py check', flush=True)
-            if used > fat_bytes + 16 * card.MiB:
+            if used > fat_bytes + 16 * card.MiB + 4 * i['cluster']:   # (+ the folders' zeroed clusters)
                 fail(f'{name}: {used} bytes on disk, more than its FAT / bitmap')
-            cfgs = ['off', 'on'] + (['fat-only'] if i['fs'] == 'fat32' else [])
+            cfgs = ['off', 'on'] + (['fat-only'] if i['fs'] == 'fat32' else []) + [c for c in FIRST_CFGS if c not in ('off', 'on')]
+            cfgs.append('small-clusters')
             for cfg in cfgs:
                 if run_img.exists():
                     run_img.unlink()
                 card.copy_sparse(base, run_img)
                 p = subprocess.run([str(hosts[cfg]), str(run_img)], capture_output=True, text=True)
+                if cfg == 'small-clusters' and i['cluster'] >= BIG:   # R0.15's 16-bit cluster size
+                    if 'RESULT FAIL mount 13' in p.stdout:
+                        print(f'   ok {name} host GBASD_FF_BIG_CLUSTERS 0: mount refused (FR_NO_FILESYSTEM), as R0.15', flush=True)
+                    else:
+                        fail(f'{name} host GBASD_FF_BIG_CLUSTERS 0: the card was not refused')
+                    continue
                 judge(f'{name} host FatFs {cfg}', run_img, p.stdout + p.stderr, ('host', 'max_write_lba'),
                       [(lambda d: int(d['init']['block_cnt']), sectors)])
+                d = parse(p.stdout)
+                if 'first' in d:
+                    hs = int(d.get('hint', {}).get('sectors', 0))
+                    first.setdefault(name, {})[cfg] = (hs, int(d['first']['sectors']), int(d['first']['calls']))
+                if 'mkdir' in d:
+                    mkdirs.setdefault(name, {})[cfg] = (int(d['mkdir']['wsectors']), int(d['mkdir']['wcalls']))
+                    if i['fs'] == 'exfat' and cfg in ('off', 'on', 'fast-hint-buf8') and hs + int(d['first']['sectors']) > FIRST_MAX:
+                        fail(f'{name} host {cfg}: first allocation after the mount read {hs} + {d["first"]["sectors"]} sectors '
+                             f'(at most {FIRST_MAX})')
             if rom:
                 for m, (_, env) in EMU_MODELS.items():
-                    if run_img.exists():
-                        run_img.unlink()
-                    card.copy_sparse(base, run_img)
-                    p = subprocess.run([str(runners[m]), str(rom)], capture_output=True, text=True,
-                                       env={**os.environ, **env, 'SD_IMAGE': str(run_img)}, timeout=1800)
-                    extra = [(lambda d: int(d['csd']['block_cnt']), sectors)] if m == 'supercard' else []
-                    judge(f'{name} emulator {m}', run_img, p.stdout + p.stderr, ('model', 'max_lba'), extra)
+                    for rname, r in roms.items():
+                        if rname != 'default' and (i['fs'] != 'exfat' or m not in TIMING_MODELS):
+                            continue
+                        if run_img.exists():
+                            run_img.unlink()
+                        card.copy_sparse(base, run_img)
+                        frames = str(36000 if i['cluster'] < 4 * card.MiB else 432000)   # 32 MiB clusters: 64 MiB written
+                        p = subprocess.run([str(runners[m]), str(r), frames], capture_output=True, text=True,
+                                           env={**os.environ, **env, 'SD_IMAGE': str(run_img)}, timeout=7200)
+                        extra = [(lambda d: int(d['csd']['block_cnt']), sectors)] if m == 'supercard' else []
+                        judge(f'{name} emulator {m}' + ('' if rname == 'default' else f' ({rname})'), run_img,
+                              p.stdout + p.stderr, ('model', 'max_lba'), extra)
+                        d = parse(p.stdout)
+                        if 'first' in d:
+                            emu_ms.setdefault(name, {})[(m, rname)] = (int(d.get('hint', {}).get('ms', 0)), int(d['first']['ms']),
+                                                                       int(d['mkdir']['ms']))
+                            print(f'      ms: hint {emu_ms[name][(m, rname)][0]}, first allocation {emu_ms[name][(m, rname)][1]}, '
+                                  f'new folder {emu_ms[name][(m, rname)][2]}', flush=True)
             if keep:
                 Path(keep).mkdir(parents=True, exist_ok=True)
                 dst = Path(keep) / f'{name}.img'
@@ -257,6 +341,7 @@ def main():
                     fail('old SuperCard model: the CSD check did not catch its 4 GiB block count')
                 else:
                     print(f'   ok old SuperCard model caught: CSD block count {got} on a 64 GiB card', flush=True)
+    report(first, emu_ms, mkdirs)
     print(f'large-card test: {len(failures)} failure(s), {time.time() - t0:.0f} s')
     if failures:
         sys.exit('FAIL: large-card test')

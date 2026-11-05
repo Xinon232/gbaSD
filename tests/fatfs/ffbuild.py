@@ -3,7 +3,9 @@ switch configurations the tests run:
   off: fatfs/ffconf_example.h as it is (gbaplanner / gbawriter settings,
        every GBASD_FF_* switch off),
   on:  the same with gbamp3's settings (FF_USE_LFN 1, FF_USE_FASTSEEK 1) and
-       GBASD_FF_FAST_EXFAT_LOOKUP, GBASD_FF_FSIZE32, GBASD_FF_OPEN_ENTRY 1.
+       GBASD_FF_FAST_EXFAT_LOOKUP, GBASD_FF_FSIZE32, GBASD_FF_OPEN_ENTRY 1,
+       and GBASD_FF_MULTI_BUF 4 (a 4-sector buffer: bitmap read-ahead,
+       new-folder zeros 4 sectors per write).
 FF_USE_MKFS is turned on in the test builds (some tests format a RAM disk).
 A path to an ffconf.h instead of off / on tests that configuration (an
 app's include/ffconf.h: --config=PATH for stretch_cut.py, growth_cut.py and
@@ -35,6 +37,10 @@ def make_conf(out, cfg, mkfs=True):
         s = sub(s, 'FF_USE_FASTSEEK', 1)
         for k in ('GBASD_FF_FAST_EXFAT_LOOKUP', 'GBASD_FF_FSIZE32', 'GBASD_FF_OPEN_ENTRY'):
             s = sub(s, k, 1)
+        # the multi-sector buffer as the docs suggest (a test may set its own with -D)
+        s = s.replace('/*--- End of configuration options ---*/',
+                      '#ifndef GBASD_FF_MULTI_BUF\n#define GBASD_FF_MULTI_BUF\t4\n#endif\n\n/*--- End of configuration options ---*/')
+        assert 'GBASD_FF_MULTI_BUF\t4' in s
     (out / 'ffconf.h').write_text(s)
     return out
 

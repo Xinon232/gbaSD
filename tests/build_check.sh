@@ -2,7 +2,8 @@
 # Compiles gbaSD in the default configuration (gbareader, gbawriter, gbavocab:
 # Thumb, ROM) and in gbamp3's (ARM, IWRAM/EWRAM sections, short timeouts).
 # fatfs/ too: with fatfs/ffconf_example.h (every GBASD_FF_* switch off) in the
-# default configuration, with the three switches on in gbamp3's.
+# default configuration, with the three switches on and GBASD_FF_MULTI_BUF 4
+# in gbamp3's.
 # Needs devkitARM (DEVKITARM or arm-none-eabi-gcc on PATH).
 set -eu
 cd "$(dirname "$0")/.."
@@ -36,7 +37,7 @@ build() {
 }
 
 build default -mthumb -O2
-build gbamp3 -marm -O3 -mlong-calls \
+build gbamp3 -marm -O3 -mlong-calls -DGBASD_FF_MULTI_BUF=4 \
   -DGBASD_SC_IDLE_TIMEOUT=0x8000 -DGBASD_SC_DATA_TIMEOUT=0x4000 \
   -DGBASD_SC_WRITE_RETRIES=0 -DGBASD_SC_MAX_WRITE_BLOCKS=16 \
   '-DGBASD_SC_FAST_FN=__attribute__((section(".iwram"),noinline,noclone))' \

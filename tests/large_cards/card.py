@@ -12,7 +12,7 @@ card so that reads and writes near 2 TiB are exercised. See docs/large-cards.md.
       --standard  the kit's own test tree in /LARGE (card_check.c reads it)
       --end       put --tree / --put / --standard content at the far end:
                   filler files (no data) take all the free space but the last
-                  --tail bytes (default 64 MiB), the content is written, then
+                  --tail bytes (default 64 MiB, at least 16 clusters), the content is written, then
                   the filler is deleted again unless --keep-fill (with it, the
                   card's free space stays at its end, so whatever an app
                   writes lands at the highest LBAs too)
@@ -30,8 +30,10 @@ not a power of two), exfat-64g, exfat-128g, exfat-256g, exfat-512g,
 exfat-1t, exfat-2t (128 KiB clusters, what Windows, SD Card Formatter on cards
 up to 128 GB and mkfs.exfat use), exfat-256g-sda, exfat-512g-sda,
 exfat-1t-sda, exfat-2t-sda (256 / 512 KiB clusters, the SD Association
-table's), fat32-32g (32 KiB clusters, SD layout) and fat32-2t (64 KiB
-clusters: FAT32 on the largest card, as FAT32 formatting tools allow).
+table's), fat32-32g (32 KiB clusters, SD layout), fat32-2t (64 KiB
+clusters: FAT32 on the largest card, as FAT32 formatting tools allow), and
+exfat-64g-1m, exfat-128g-4m, exfat-512g-16m, exfat-2t-32m (exFAT's larger
+clusters, up to its limit of 32 MiB).
 
 Needs Linux, gcc, python3, exfatprogs (mkfs.exfat, fsck.exfat), dosfstools
 (mkfs.fat, fsck.fat), mtools for the FAT32 check, a file system with sparse
@@ -64,6 +66,9 @@ STANDARD = {
     'exfat-256g-sda': dict(size='256G', fs='exfat', kind='sda'), 'exfat-512g-sda': dict(size='512G', fs='exfat', kind='sda'),
     'exfat-1t-sda': dict(size='1T', fs='exfat', kind='sda'), 'exfat-2t-sda': dict(size='2T', fs='exfat', kind='sda'),
     'fat32-32g': dict(size='32G', fs='fat32'), 'fat32-2t': dict(size='2T', fs='fat32', cluster=64 * KiB),
+    # exFAT's larger clusters, up to its limit of 32 MiB (mkfs.exfat -c; FatFs R0.15 refused 32 MiB)
+    'exfat-64g-1m': dict(size='64G', fs='exfat', cluster=1 * MiB), 'exfat-128g-4m': dict(size='128G', fs='exfat', cluster=4 * MiB),
+    'exfat-512g-16m': dict(size='512G', fs='exfat', cluster=16 * MiB), 'exfat-2t-32m': dict(size='2T', fs='exfat', cluster=32 * MiB),
 }
 
 # The standard tree (card_check.c checks exactly this).
@@ -273,9 +278,11 @@ def format_partition(part, sectors, start, fs, cluster, bu, label):
 
 
 def make(out, size, fs='exfat', cluster=None, kind='sd', trees=(), puts=(), standard=False, end=False,
-         keep_fill=False, tail=64 * MiB, label=None, quiet=False):
+         keep_fill=False, tail=None, label=None, quiet=False):
     size = parse_size(size)
     start, cluster, bu = layout(size, fs, cluster, kind)
+    if tail is None:   # room for what the tests write after the filler: 64 MiB, at least 16 clusters
+        tail = max(64 * MiB, 16 * cluster)
     out = Path(out)
     label = label or ('LARGECARD' if fs == 'fat32' else 'LARGE CARD')
     count = size // 512 - start

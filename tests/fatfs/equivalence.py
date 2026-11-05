@@ -10,14 +10,20 @@ gbamp3) and also with the host gcc.
                           against the four Butano apps,
   gbaSD switches on       against gbamp3 (player/vendor/fatfs),
 
-each three times: with GBASD_FF_FAT_STRETCH_FIX 0 and
+each three times (GBASD_FF_FAST_EXFAT_FREE 0, GBASD_FF_BIG_CLUSTERS 0 throughout): with GBASD_FF_FAT_STRETCH_FIX 0 and
 GBASD_FF_FAT_REMOVE_ORDER_FIX 0 every function must be identical (the copies
 are the same code); with the stretch fix on, the functions that differ are
 listed (create_chain_ex / dir_next and what the compiler inlines them into or
 lays out differently around them); with both fixes on (the default), against
 the stretch fix alone, only dir_remove and the functions it is inlined into
-(REMOVE_FIX_FUNCTIONS: f_unlink, f_rename) may differ. The behaviour of the
-fixes is tested by tests/fatfs/run.sh, not here.
+(REMOVE_FIX_FUNCTIONS: f_unlink, f_rename) may differ. Then, with both
+fixes: gbaSD's ff.c of c05eb84 (BASE, from git) and today's with
+GBASD_FF_FAST_EXFAT_FREE 0 and GBASD_FF_BIG_CLUSTERS 0 must be identical;
+GBASD_FF_FAST_EXFAT_FREE 1 may differ from that only in FREE_FIX_FUNCTIONS
+(find_bitmap, f_getfree, and what find_bitmap is inlined into);
+GBASD_FF_BIG_CLUSTERS 1 (a 32-bit FATFS.csize) changes the FATFS layout, so
+only the number of functions that differ is printed. The behaviour of the fixes is tested by
+tests/fatfs/run.sh, not here.
 The text of ffunicode.c, ffsystem.c, ff.h (switches off), diskio.h and
 diskio.c is compared too (line endings ignored).
 
@@ -50,6 +56,14 @@ GBAMP3_FLAGS = ['-O3', '-std=c11', '-mcpu=arm7tdmi', '-marm', '-mthumb-interwork
 HOST_FLAGS = ['-O2', '-ffunction-sections', '-fdata-sections']
 # dir_remove and what it is inlined into; host gcc: also the unwind table (it holds every function's size)
 REMOVE_FIX_FUNCTIONS = {'dir_remove', 'f_unlink', 'f_rename', 'data .eh_frame'}
+# GBASD_FF_FAST_EXFAT_FREE: find_bitmap (new: bm_sector, and the optional gbasd_mbuf), f_getfree, and
+# what the compiler inlines find_bitmap into (create_chain(_ex) and its callers, f_expand)
+FREE_FIX_FUNCTIONS = {'find_bitmap', 'bm_sector', 'f_getfree', 'create_chain_ex', 'f_expand', 'f_write', 'f_lseek',
+                      'dir_next', 'f_mkdir', 'dir_register', 'data .rodata.create_chain_ex', 'data .eh_frame'}
+# The switches of this change at 0: gbaSD c05eb84's FatFs (GBASD_FF_MULTI_BUF is 0 by default)
+NEW_OFF = [('GBASD_FF_FAST_EXFAT_FREE', 0), ('GBASD_FF_BIG_CLUSTERS', 0)]
+# gbaSD's FatFs before GBASD_FF_FAST_EXFAT_FREE: with the switch at 0 it must compile to the same code
+BASE = 'c05eb84'
 
 
 def text(p):
@@ -94,6 +108,8 @@ def compare(label, a, b, fix):
     diff = sorted(fname(k) for k in set(fa) | set(fb) if fa.get(k) != fb.get(k))
     if fix == 'remove':
         ok = bool(diff) and set(diff) <= REMOVE_FIX_FUNCTIONS
+    elif fix == 'free':
+        ok = bool(diff) and set(diff) <= FREE_FIX_FUNCTIONS
     else:
         ok = 'create_chain_ex' in diff if fix else not diff
     print(f'  {"OK  " if ok else "FAIL"} {label}: {len(fa)} sections, '
@@ -135,6 +151,15 @@ def main():
     good = True
     try:
         APPS = old_copies(work)
+        base = work / 'base'
+        base.mkdir()
+        for f in ('ff.c', 'ff.h'):
+            g = subprocess.run(['git', '-C', str(R), 'show', f'{BASE}:fatfs/{f}'], capture_output=True)
+            if g.returncode:
+                print(f'  (no gbaSD {BASE} in git: that comparison is left out)')
+                base = None
+                break
+            (base / f).write_bytes(g.stdout)
         print('Text of the unchanged files:')
         for name, src, inc, dio in BUTANO_APPS + [GBAMP3]:
             for f, where in (('ffunicode.c', src), ('ffsystem.c', src), ('diskio.h', inc), ('diskio.c', dio),
@@ -148,6 +173,7 @@ def main():
                     s = re.sub(r'\n/\* gbaSD: switches.*?(?=\n\n/\* Integer types)', '', s, flags=re.S)
                     s = re.sub(r'#if GBASD_FF_FSIZE32\n.*?#else\n(.*?)#endif\n', r'\1', s, flags=re.S)
                     s = re.sub(r'#if GBASD_FF_OPEN_ENTRY\n.*?#endif\n', '', s, flags=re.S)
+                    s = re.sub(r'#if GBASD_FF_BIG_CLUSTERS\n.*?#else\n(.*?)#endif\n', r'\1', s, flags=re.S)
                     ref = s.encode()
                 same = text(p) == ref
                 good &= same
@@ -169,13 +195,28 @@ def main():
                 for fix in (0, 1):
                     o = work / f'{name}-{comp}-gbasd-{fix}.o'
                     compile_(cc, flags, F / 'ff.c', [F, conf], o, [('GBASD_FF_FAT_STRETCH_FIX', fix),
-                                                                   ('GBASD_FF_FAT_REMOVE_ORDER_FIX', 0)])
+                                                                   ('GBASD_FF_FAT_REMOVE_ORDER_FIX', 0),
+                                                                   ('GBASD_FF_FAST_EXFAT_FREE', 0),
+                                                                   ('GBASD_FF_BIG_CLUSTERS', 0)])
                     what = f'{sw}, FAT stretch fix {"on" if fix else "off"}, remove order fix off'
                     good &= compare(f'{name} vs gbaSD ({what})', (ref, comp), o, fix)
                 o = work / f'{name}-{comp}-gbasd-both.o'
-                compile_(cc, flags, F / 'ff.c', [F, conf], o)   # the defaults: both fixes on
-                good &= compare(f'gbaSD stretch fix vs both fixes (the default; {name}, {sw})',
+                compile_(cc, flags, F / 'ff.c', [F, conf], o, NEW_OFF)   # both fixes on
+                good &= compare(f'gbaSD stretch fix vs both fixes ({name}, {sw})',
                                 (work / f'{name}-{comp}-gbasd-1.o', comp), o, 'remove')
+                # gbaSD before the fast free-cluster search (BASE, from git) against GBASD_FF_FAST_EXFAT_FREE 0
+                if base:
+                    ob = work / f'{name}-{comp}-base.o'
+                    compile_(cc, flags, base / 'ff.c', [base, conf, F], ob)   # (diskio.h from fatfs/)
+                    good &= compare(f'gbaSD {BASE} vs GBASD_FF_FAST_EXFAT_FREE 0 ({name}, {sw})', (ob, comp), o, 0)
+                od = work / f'{name}-{comp}-gbasd-free.o'
+                compile_(cc, flags, F / 'ff.c', [F, conf], od, [('GBASD_FF_BIG_CLUSTERS', 0)])
+                good &= compare(f'GBASD_FF_FAST_EXFAT_FREE 0 vs 1 (the default; {name}, {sw})', (o, comp), od, 'free')
+                # GBASD_FF_BIG_CLUSTERS 1 (the default) moves the FATFS fields after csize: most functions differ
+                ob = work / f'{name}-{comp}-gbasd-default.o'
+                compile_(cc, flags, F / 'ff.c', [F, conf], ob)
+                n = sum(1 for k, v in functions(OBJDUMP[comp], ob).items() if functions(OBJDUMP[comp], od).get(k) != v)
+                print(f'  info GBASD_FF_BIG_CLUSTERS 0 vs 1 (the default; {name}, {sw}): {n} sections differ (FATFS layout)')
     finally:
         shutil.rmtree(work, ignore_errors=True)
     print('FatFs equivalence ' + ('PASS' if good else 'FAIL'))

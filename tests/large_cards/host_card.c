@@ -75,8 +75,16 @@ int sc_write_sectors_w1(const uint8_t *b, unsigned n, unsigned t) { return sc_wr
 
 /* cart_io.c's SuperCard path (its cart detection reads GBA registers). */
 unsigned cart_kind = CART_SUPERCARD;
-unsigned cart_read(void *buffer, uint32_t lba, unsigned count) { return sdcard_read_blocks((uint8_t *)buffer, lba, count); }
-unsigned cart_write(const void *buffer, uint32_t lba, unsigned count) { return sdcard_write_blocks((const uint8_t *)buffer, lba, count); }
+unsigned long card_check_sectors, card_check_calls, card_check_wsectors, card_check_wcalls;
+unsigned long card_check_ms(void) { return 0; }
+unsigned cart_read(void *buffer, uint32_t lba, unsigned count) {
+  card_check_sectors += count; card_check_calls++;
+  return sdcard_read_blocks((uint8_t *)buffer, lba, count);
+}
+unsigned cart_write(const void *buffer, uint32_t lba, unsigned count) {
+  card_check_wsectors += count; card_check_wcalls++;
+  return sdcard_write_blocks((const uint8_t *)buffer, lba, count);
+}
 
 static void out(const char *s) { puts(s); }
 

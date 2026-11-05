@@ -51,6 +51,18 @@ extern "C" {
 #ifndef GBASD_FF_FAT_REMOVE_ORDER_FIX
 #define GBASD_FF_FAT_REMOVE_ORDER_FIX	1	/* 0 only in tests: FAT delete/rename marks the long-name entries deleted before the short-name entry (R0.15) */
 #endif
+#ifndef GBASD_FF_FAST_EXFAT_FREE
+#define GBASD_FF_FAST_EXFAT_FREE	1	/* 0 only in tests: exFAT free-cluster search and count bit by bit through the window (R0.15) */
+#endif
+#ifndef GBASD_FF_MULTI_BUF
+#define GBASD_FF_MULTI_BUF	0	/* n > 1: an n-sector static buffer, for exFAT bitmap read-ahead and new-folder zeros (0: the window, one sector per call) */
+#endif
+#ifndef GBASD_FF_MULTI_BUF_ATTR
+#define GBASD_FF_MULTI_BUF_ATTR	/* attributes of that buffer, e.g. __attribute__((section(".sbss"))) (Butano / devkitARM: EWRAM) */
+#endif
+#ifndef GBASD_FF_BIG_CLUSTERS
+#define GBASD_FF_BIG_CLUSTERS	1	/* 0 only in tests: FATFS.csize is a WORD and exFAT clusters of 32 MiB are refused (R0.15) */
+#endif
 
 
 /* Integer types used for FatFs API */
@@ -166,7 +178,11 @@ typedef struct {
 	BYTE	fsi_flag;		/* FSINFO status (b7:disabled, b0:dirty) */
 	WORD	id;				/* Volume mount ID */
 	WORD	n_rootdir;		/* Number of root directory entries (FAT12/16) */
+#if GBASD_FF_BIG_CLUSTERS
+	DWORD	csize;			/* Cluster size [sectors] (gbaSD: 32 bits, for exFAT clusters of 32 MiB) */
+#else
 	WORD	csize;			/* Cluster size [sectors] */
+#endif
 #if FF_MAX_SS != FF_MIN_SS
 	WORD	ssize;			/* Sector size (512, 1024, 2048 or 4096) */
 #endif
