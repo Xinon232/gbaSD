@@ -32,6 +32,10 @@ the way SD cards are formatted.
 | exfat-2t-sda | 2 TiB − 8 MiB | exFAT | 512 KiB | 64 MiB | 131072 | 262144 | 0.4 / 0.9 MiB |
 | fat32-32g | 32 GiB | FAT32 | 32 KiB | 4 MiB | 8192 | 32768 | 0.4 / 8.3 MiB |
 | fat32-2t | 2 TiB − 8 MiB | FAT32 | 64 KiB | 64 MiB | 131072 | 655360 | 0.4 / 256 MiB |
+| exfat-64g-1m | 64 GiB | exFAT | 1 MiB | 16 MiB | 32768 | 65536 | 0.4 / 0.4 MiB |
+| exfat-128g-4m | 128 GiB | exFAT | 4 MiB | 16 MiB | 32768 | 65536 | 0.4 / 0.4 MiB |
+| exfat-512g-16m | 512 GiB | exFAT | 16 MiB | 32 MiB | 65536 | 131072 | 0.4 / 0.4 MiB |
+| exfat-2t-32m | 2 TiB − 8 MiB | exFAT | 32 MiB | 64 MiB | 131072 | 262144 | 0.4 / 0.4 MiB |
 
 "Partition at" and "Data at" are sectors from the start of the card. "Data
 at" is the cluster heap (exFAT) or cluster 2 (FAT32). The disk space is for
@@ -80,6 +84,12 @@ Where the numbers come from:
   format big cards FAT32 with third-party tools for the GBA, so the kit
   makes one: 64 KiB clusters, 33.5 million clusters.
 
+- **exFAT's large clusters** (the `-1m`, `-4m`, `-16m`, `-32m` cards):
+  exFAT allows clusters up to 32 MiB, and some formatters offer them.
+  FatFs R0.15 refused 32 MiB clusters (its cluster size in sectors was 16
+  bits; gbaSD's FatFs change 7), and every new folder clears a whole
+  cluster (FatFs change 8). Their tail (below) is 16 clusters.
+
 Other cards: `card.py make` takes any size that is a multiple of 512 KiB
 (the CSD's unit), above 4 GiB, up to 2 TiB − 8 MiB. It also takes
 `--cluster`. With `--fs fat32` it formats with `mkfs.fat`, partition offset
@@ -90,7 +100,8 @@ both boot checksums) and copies the result in sparsely.
 ### Files at the far end
 
 `--end` places the content near the end of the card: `card_tool fill`
-takes all the free space but the last `--tail` bytes (default 64 MiB) with
+takes all the free space but the last `--tail` bytes (default 64 MiB, at
+least 16 clusters) with
 contiguous filler files in the hidden folder `/LARGEFILL`. On exFAT that is
 one file; on FAT32, files below 4 GiB each. The filler is made with
 `f_expand`, so no data is written. Then the content is written, so it lands
@@ -187,7 +198,8 @@ them `exfat-2t` to reach 4294950912.
 ## gbaSD's own test
 
 ```sh
-python3 tests/large_cards/test_large_cards.py            # all 13 cards, host + emulator (about 2.5 min)
+python3 tests/large_cards/test_large_cards.py            # all 17 cards, host + emulator (about 15 min)
+python3 tests/large_cards/test_large_cards.py --timing   # also the before / after ROMs (see "First allocation")
 python3 tests/large_cards/test_large_cards.py --quick    # exfat-64g, exfat-2t-sda, fat32-32g, fat32-2t
 python3 tests/large_cards/test_large_cards.py --no-emu   # host part only (also run by tests/fatfs/run.sh)
 python3 tests/large_cards/test_large_cards.py --only exfat-2t --keep /tmp/cards
@@ -217,7 +229,10 @@ For each card, made with the standard tree at the end and the filler kept:
    blocks on 64 GiB).
 
 `card_check.c`, the same code on host and GBA, does this: mount, print the
-geometry and free space (on exFAT that scans the whole bitmap), list
+geometry, call `gbasd_alloc_hint(&fs, "/LARGE")`, make the first allocation
+after the mount (a new 1-byte file, synced, then deleted) and print the
+sectors it read and how long it took, make and delete a folder (sectors
+written: the cleared cluster), print the free space (on exFAT that scans the whole bitmap), list
 `/LARGE` and `/LARGE/SUB`, read the three files in odd-sized pieces and
 with a seek near the end, then write a new file of two clusters + 1234
 bytes. Because the filler is kept, that file lands at the end of the
@@ -226,6 +241,13 @@ card. It then moves and renames the file into `/LARGE/SUB`, deletes
 After each run: `RESULT PASS`, the highest LBA read and written is in the
 last 1 % of the card, fsck is clean, the new file reads back right without
 FatFs, and `DEL.BIN` is gone.
+
+The host part also runs `card_check.c` with R0.15's free-cluster search
+(`GBASD_FF_FAST_EXFAT_FREE 0`), with and without the hint, and with
+`GBASD_FF_MULTI_BUF 8`, and prints the table below; on exFAT, with the
+hint, the first allocation may read at most 300 sectors. On the 32 MiB
+cards FatFs built with `GBASD_FF_BIG_CLUSTERS 0` must refuse the card (as
+R0.15 did).
 
 Needs: Linux, gcc, python3, exfatprogs, dosfstools, mtools (FAT32 reads),
 and `fallocate` (util-linux). These are models and host tests, not proof on
@@ -246,3 +268,100 @@ real hardware.
   Reads and writes at any LBA already worked from the file without loading
   it into memory, which is why the apps worked on large cards in tests and
   on hardware. Only a size check like gbamp3's could not be tested.
+
+## First allocation after a mount, and new folders
+
+exFAT keeps no free-space hint on the card. After every mount FatFs looked
+for the first free cluster from cluster 2, so on a nearly full card whose
+free space is at the end (the kit's cards with the filler kept) the first
+save after a boot read the whole allocation bitmap, bit by bit. gbaSD's
+FatFs now searches it a word at a time (change 6 in `docs/fatfs.md`), and
+`gbasd_alloc_hint()` (`fatfs/alloc_hint.h`) starts the search where the
+app's files are. FAT32 is not affected (FSInfo gives FatFs a hint).
+
+**Wiring (every app):** one call right after `f_mount` (and
+`exfat_repair_dir`), with the app's own folder, the one its saves go to:
+
+```cpp
+#include "alloc_hint.h"
+gbasd_alloc_hint(&fs, "/myapp");     // gbamp3: gbasd_alloc_hint(0, LIBRARY_DIR);
+```
+
+See "Wiring the large-card helpers" in `docs/fatfs.md` for the place and
+path in each app, the cost (one folder read; about 950 bytes of Thumb) and
+the optional `GBASD_FF_MULTI_BUF` for new folders on large clusters.
+
+Sectors read by the first allocation after a mount (host, filler kept;
+hint + allocation, `disk_read` calls in brackets):
+
+| Card | R0.15 | R0.15 + hint | fast | fast, buffer 8 | fast + hint (default) |
+|---|---|---|---|---|---|
+| exfat-60000m | 0+127 (127) | 2+10 (10) | 0+127 (127) | 0+128 (27) | 2+10 (10) |
+| exfat-64g | 0+137 (137) | 2+10 (10) | 0+137 (137) | 0+137 (28) | 2+10 (10) |
+| exfat-128g | 0+265 (265) | 2+10 (10) | 0+265 (265) | 0+265 (44) | 2+10 (10) |
+| exfat-256g | 0+521 (521) | 2+10 (10) | 0+521 (521) | 0+521 (76) | 2+10 (10) |
+| exfat-512g | 0+1033 (1033) | 2+10 (10) | 0+1033 (1033) | 0+1033 (140) | 2+10 (10) |
+| exfat-1t | 0+2057 (2057) | 2+10 (10) | 0+2057 (2057) | 0+2057 (268) | 2+10 (10) |
+| exfat-2t | 0+4105 (4105) | 2+10 (10) | 0+4105 (4105) | 0+4105 (524) | 2+10 (10) |
+| exfat-256g-sda | 0+265 (265) | 2+10 (10) | 0+265 (265) | 0+265 (44) | 2+10 (10) |
+| exfat-512g-sda | 0+521 (521) | 2+10 (10) | 0+521 (521) | 0+521 (76) | 2+10 (10) |
+| exfat-1t-sda | 0+521 (521) | 2+10 (10) | 0+521 (521) | 0+521 (76) | 2+10 (10) |
+| exfat-2t-sda | 0+1033 (1033) | 2+10 (10) | 0+1033 (1033) | 0+1033 (140) | 2+10 (10) |
+| fat32-32g | 0+4 (4) | 0+4 (4) | 0+4 (4) | 0+4 (4) | 0+4 (4) |
+| fat32-2t | 0+4 (4) | 0+4 (4) | 0+4 (4) | 0+4 (4) | 0+4 (4) |
+| exfat-64g-1m | 0+25 (25) | 2+10 (10) | 0+25 (25) | 0+25 (14) | 2+10 (10) |
+| exfat-128g-4m | 0+17 (17) | 2+10 (10) | 0+17 (17) | 0+17 (13) | 2+10 (10) |
+| exfat-512g-16m | 0+17 (17) | 2+10 (10) | 0+17 (17) | 0+17 (13) | 2+10 (10) |
+| exfat-2t-32m | 0+25 (25) | 2+10 (10) | 0+25 (25) | 0+25 (14) | 2+10 (10) |
+
+(FAT32: FSInfo gives the hint, `gbasd_alloc_hint` does nothing. The hint
+reads /LARGE's sectors; the allocation's 10 include the path lookup and
+the new entry, so the bitmap search itself reads one sector.)
+
+Time of the first allocation on the emulator (`--timing`; SuperCard /
+Omega / EverDrive models; hint + allocation):
+
+| Card | R0.15 | fast, no hint | fast + hint |
+|---|---|---|---|
+| exfat-60000m | 2.4 s / 2.4 s / 2.4 s | 108 ms / 95 ms / 106 ms | 24 ms / 30 ms / 37 ms |
+| exfat-64g | 2.6 s / 2.6 s / 2.6 s | 116 ms / 101 ms / 113 ms | 24 ms / 30 ms / 37 ms |
+| exfat-128g | 5.2 s / 5.2 s / 5.2 s | 211 ms / 176 ms / 191 ms | 24 ms / 28 ms / 36 ms |
+| exfat-256g | 10.4 s / 10.4 s / 10.4 s | 401 ms / 326 ms / 350 ms | 24 ms / 28 ms / 36 ms |
+| exfat-512g | 20.8 s / 20.7 s / 20.8 s | 782 ms / 626 ms / 668 ms | 25 ms / 28 ms / 36 ms |
+| exfat-1t | 41.6 s / 41.5 s / 41.5 s | 1.5 s / 1.2 s / 1.3 s | 24 ms / 28 ms / 36 ms |
+| exfat-2t | 83.2 s / 82.9 s / 83.1 s | 3.1 s / 2.4 s / 2.6 s | 24 ms / 30 ms / 37 ms |
+| exfat-256g-sda | 5.2 s / 5.2 s / 5.2 s | 211 ms / 176 ms / 191 ms | 24 ms / 28 ms / 36 ms |
+| exfat-512g-sda | 10.4 s / 10.4 s / 10.4 s | 401 ms / 326 ms / 350 ms | 25 ms / 28 ms / 36 ms |
+| exfat-1t-sda | 10.4 s / 10.4 s / 10.4 s | 401 ms / 326 ms / 350 ms | 24 ms / 28 ms / 36 ms |
+| exfat-2t-sda | 20.8 s / 20.7 s / 20.8 s | 781 ms / 626 ms / 668 ms | 24 ms / 28 ms / 36 ms |
+| fat32-32g | - / - / - | - / - / - | 14 ms / 20 ms / 24 ms |
+| fat32-2t | - / - / - | - / - / - | 14 ms / 20 ms / 26 ms |
+| exfat-64g-1m | 346 ms / 350 ms / 356 ms | 33 ms / 36 ms / 42 ms | 24 ms / 30 ms / 36 ms |
+| exfat-128g-4m | 183 ms / 188 ms / 194 ms | 27 ms / 31 ms / 37 ms | 24 ms / 30 ms / 36 ms |
+| exfat-512g-16m | 184 ms / 188 ms / 195 ms | 27 ms / 31 ms / 37 ms | 24 ms / 28 ms / 36 ms |
+| exfat-2t-32m | 345 ms / 350 ms / 357 ms | 32 ms / 35 ms / 42 ms | 24 ms / 28 ms / 36 ms |
+
+A new folder (`f_mkdir`: the cluster is cleared) on the emulator
+(SuperCard / Omega / EverDrive; the buffered ROMs run on the exFAT cards
+only). `GBASD_FF_MULTI_BUF 4` (2 KiB) gives nearly all the gain; the rest
+is the drivers' cost per sector, highest on the EverDrive model:
+
+| Card | window only (R0.15) | `GBASD_FF_MULTI_BUF` 4 | 8 | 32 |
+|---|---|---|---|---|
+| exfat-60000m | 438 ms / 695 ms / 799 ms | 329 ms / 236 ms / 684 ms | 309 ms / 235 ms / 664 ms | 294 ms / 238 ms / 652 ms |
+| exfat-64g | 438 ms / 695 ms / 799 ms | 329 ms / 236 ms / 684 ms | 309 ms / 235 ms / 664 ms | 294 ms / 238 ms / 652 ms |
+| exfat-128g | 438 ms / 695 ms / 798 ms | 328 ms / 236 ms / 684 ms | 308 ms / 236 ms / 664 ms | 293 ms / 238 ms / 651 ms |
+| exfat-256g | 438 ms / 695 ms / 798 ms | 329 ms / 236 ms / 684 ms | 308 ms / 235 ms / 664 ms | 294 ms / 237 ms / 651 ms |
+| exfat-512g | 438 ms / 695 ms / 799 ms | 329 ms / 235 ms / 684 ms | 308 ms / 235 ms / 664 ms | 294 ms / 237 ms / 651 ms |
+| exfat-1t | 438 ms / 695 ms / 799 ms | 329 ms / 235 ms / 684 ms | 308 ms / 235 ms / 664 ms | 294 ms / 237 ms / 652 ms |
+| exfat-2t | 438 ms / 695 ms / 799 ms | 328 ms / 236 ms / 685 ms | 308 ms / 235 ms / 665 ms | 293 ms / 238 ms / 652 ms |
+| exfat-256g-sda | 862 ms / 1.4 s / 1.6 s | 643 ms / 454 ms / 1.3 s | 601 ms / 453 ms / 1.3 s | 571 ms / 455 ms / 1.3 s |
+| exfat-512g-sda | 862 ms / 1.4 s / 1.6 s | 643 ms / 454 ms / 1.3 s | 602 ms / 453 ms / 1.3 s | 572 ms / 454 ms / 1.3 s |
+| exfat-1t-sda | 1.7 s / 2.7 s / 3.1 s | 1.3 s / 891 ms / 2.7 s | 1.2 s / 888 ms / 2.6 s | 1.1 s / 889 ms / 2.5 s |
+| exfat-2t-sda | 1.7 s / 2.7 s / 3.1 s | 1.3 s / 891 ms / 2.7 s | 1.2 s / 888 ms / 2.6 s | 1.1 s / 889 ms / 2.5 s |
+| fat32-32g | 118 ms / 186 ms / 215 ms | - / - / - | - / - / - | - / - / - |
+| fat32-2t | 224 ms / 356 ms / 410 ms | - / - / - | - / - / - | - / - / - |
+| exfat-64g-1m | 3.4 s / 5.4 s / 6.2 s | 2.5 s / 1.8 s / 5.3 s | 2.4 s / 1.8 s / 5.2 s | 2.2 s / 1.8 s / 5.0 s |
+| exfat-128g-4m | 13.6 s / 21.7 s / 24.9 s | 10.1 s / 7.0 s / 21.2 s | 9.4 s / 7.0 s / 20.6 s | 8.9 s / 7.0 s / 20.1 s |
+| exfat-512g-16m | 54.3 s / 86.9 s / 99.6 s | 40.2 s / 28.0 s / 84.9 s | 37.6 s / 27.9 s / 82.2 s | 35.6 s / 27.8 s / 80.3 s |
+| exfat-2t-32m | 108.5 s / 173.7 s / 199.2 s | 80.5 s / 56.0 s / 169.7 s | 75.1 s / 55.8 s / 164.5 s | 71.1 s / 55.6 s / 160.5 s |

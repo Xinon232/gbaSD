@@ -2,12 +2,38 @@
 
 ## Unreleased
 
+- **exFAT on large and full cards** (`fatfs/`, see `docs/fatfs.md` changes
+  6 to 8 and `docs/large-cards.md`):
+  - Fast free-cluster search (`GBASD_FF_FAST_EXFAT_FREE`, on): the
+    allocation bitmap is searched and counted a word at a time. The first
+    save after a boot on a nearly full 2 TiB card (128 KiB clusters) took
+    83 s on the SuperCard and Omega models, now 3 s; `f_getfree` leaves the
+    first free cluster as the hint. Results, card contents and the order of
+    writes are R0.15's (fuzzed against it), except that a free run no
+    longer wraps from the last cluster to cluster 2 (R0.15's `f_expand`
+    could return a block past the end of the volume).
+  - `gbasd_alloc_hint(fs, path)` (`fatfs/alloc_hint.c`): one call after
+    mounting starts the search at the app's own files; the first save on
+    that card then reads 12 sectors and takes 21-33 ms. Every app wires it
+    in (one line; gbaplanner's own `core_alloc_hint` can go).
+  - exFAT clusters of 32 MiB work (`GBASD_FF_BIG_CLUSTERS`, on): R0.15's
+    16-bit cluster size refused them. `FATFS` is 4 bytes larger.
+  - `GBASD_FF_MULTI_BUF n` (off by default; 4 suggested, 2 KiB of EWRAM):
+    new folders are cleared n sectors per write (1 MiB clusters: Omega
+    5.4 s to 1.8 s, SuperCard 3.4 s to 2.5 s), and the bitmap search reads
+    ahead into the same buffer.
+  - Tests: `tests/fatfs/bitmap_fuzz.py`; the large-card kit has cards with
+    1, 4, 16 and 32 MiB clusters (17 cards) and reports the first
+    allocation's sector reads and times and the cost of a new folder
+    (`--timing`: before / after ROMs on the emulator);
+    `equivalence.py` also compares with gbaSD c05eb84 (switches at 0:
+    identical).
 - **Large cards** (`tests/large_cards/`, see `docs/large-cards.md`):
   `card.py` makes sparse whole-card images (MBR + FAT32 or exFAT, SD
   Association layout) of 32 GiB to 2 TiB − 8 MiB, the largest SDXC card. It
   places given files at the far end of the card. A 2 TiB exFAT card takes
   under 1 MiB of disk. `test_large_cards.py` runs mount / list / read / write
-  / rename / delete / remount on 13 cards, on the host through the
+  / rename / delete / remount on 13 cards (now 17), on the host through the
   SuperCard driver and on mGBA through `cart_io` on all three cart models.
   - Cart models: an image above 4 GiB is an SDHC/SDXC card on the SuperCard
     and EverDrive models, and their CSD C_SIZE is the image's size (up to

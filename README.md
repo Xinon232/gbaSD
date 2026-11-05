@@ -71,8 +71,11 @@ retry, and puts the code in its own overlay sections; see
 `fatfs/` holds the FatFs R0.15 the apps share (ChaN's FatFs with the apps'
 exFAT power-cut fixes and two FAT fixes: folder growth, and delete /
 rename of files with long names), the Butano apps'
-`diskio.c`, and `exfat_repair`, which repairs exFAT entry sets a power cut
-left half written. gbamp3's faster exFAT lookup, 32-bit file sizes and
+`diskio.c`, `exfat_repair`, which repairs exFAT entry sets a power cut
+left half written, and `alloc_hint`, which an app calls after mounting so
+that the first save on a large, nearly full exFAT card does not search the
+whole allocation bitmap. exFAT's free-cluster search is fast and clusters
+of up to 32 MiB work (switches on by default). gbamp3's faster exFAT lookup, 32-bit file sizes and
 open-by-entry functions are switches in the app's `ffconf.h`, off by
 default. A Butano app adds `gbasd/fatfs` to `SOURCES` and `INCLUDES` and
 keeps its own `include/ffconf.h`. See `docs/fatfs.md`.
@@ -92,7 +95,7 @@ tests (see `docs/large-cards.md`).
   response, stop after a failed read, write status, retries and limits), in
   both configurations, with AddressSanitizer. Runs in CI.
 - `tests/large_cards/test_large_cards.py`: sparse exFAT cards of 60000 MiB
-  to 2 TiB − 8 MiB (128, 256 and 512 KiB clusters) and FAT32 cards of 32 GiB
+  to 2 TiB − 8 MiB (128 KiB to 32 MiB clusters) and FAT32 cards of 32 GiB
   and 2 TiB − 8 MiB, with files at the far end. Each is mounted, read, written,
   renamed, deleted and remounted through FatFs, `diskio.c` and the SuperCard
   driver on the host (CI, in `tests/fatfs/run.sh`), and through `cart_io` on

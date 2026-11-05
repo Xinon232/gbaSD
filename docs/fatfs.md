@@ -14,6 +14,7 @@ switches.
 | `ffunicode.c`, `ffsystem.c`, `diskio.h` | FatFs R0.15, unchanged |
 | `diskio.c` | The Butano apps' disk glue: `disk_read` / `disk_write` forward to `cart_read` / `cart_write` (`include/cart_io.h`), `disk_ioctl` answers `GET_SECTOR_SIZE` (512) |
 | `exfat_repair.c`, `exfat_repair.h` | Repairs exFAT entry sets a power cut left half written (written for gbaplanner, used by all five apps; the header is its full reference) |
+| `alloc_hint.c`, `alloc_hint.h` | `gbasd_alloc_hint()`: after a mount, starts FatFs' free-cluster search where the app's own files are (exFAT keeps no hint on the card; the header is its full reference) |
 | `ffconf_example.h` | An example `ffconf.h` (the Butano apps' settings, every gbaSD switch shown). Not compiled: the app keeps its own `ffconf.h` |
 
 All files use LF line endings (ChaN's files are CRLF; only the line endings
@@ -116,12 +117,108 @@ Every change carries a `gbaSD:` comment in `ff.c` / `ff.h`.
    checked by checksum; `exfat_repair` handles a torn one).
    `GBASD_FF_FAT_REMOVE_ORDER_FIX 0` brings back R0.15's order; only the
    tests use it.
+6. **exFAT: fast free-cluster search and count** (new in gbaSD;
+   `GBASD_FF_FAST_EXFAT_FREE`, on). exFAT keeps no free-space hint on the
+   card (FAT32 has FSInfo), so after every mount the first allocation
+   (`create_chain`, `f_expand`, through `find_bitmap`) searched the
+   allocation bitmap from cluster 2, bit by bit through the window. On a
+   nearly full card with its free space at the end that is the whole
+   bitmap: 2 TiB with 128 KiB clusters is 2 MiB, 4105 sectors, and took
+   **83 s** on the SuperCard and Omega models (the first save after every
+   boot). Almost all of it was the bit loop (4096 steps per sector), not the
+   reads. Now:
+   - `find_bitmap` takes 8 clusters per byte compare and 32 per word compare
+     where they are all in use (and, while it counts a free run for
+     `f_expand`, all free); single bits only at the edges of a run.
+     `f_getfree` counts 32 at a time (all used / all free) and pops the
+     rest. Same model, same card: **3.1 s** (SuperCard), 2.4 s (Omega).
+   - `f_getfree` (which reads the whole bitmap anyway) leaves a hint when
+     FatFs has none: the word of the first free cluster. A search from there
+     finds exactly what a search from cluster 2 finds, so where data goes is
+     unchanged.
+   - Optional read-ahead with `GBASD_FF_MULTI_BUF` (change 8): sectors the
+     window does not hold are read into that buffer, the first one through
+     the window as before, then 2, 4, ... at a time (a search that ends in
+     the next sector reads no more than R0.15). `f_getfree` reads full
+     buffers. Fewer `disk_read` calls (4105 to 524 on 2 TiB); in the models
+     the time hardly changes (their reads are cheap), on a card with a
+     costly command it saves the command overhead.
+   - Coherence: the sector in the window is always taken from the window
+     (it may hold changes not on the card yet); before a buffered read a
+     dirty window is written back (as `move_window` would do at that point,
+     so the card sees the same writes in the same order); the buffer is only
+     valid during one call. `tests/fatfs/bitmap_fuzz.py` checks the card
+     image and the sequence of sector writes against R0.15's.
+   - One behaviour differs from R0.15: a run of free clusters no longer goes
+     on from the last cluster to cluster 2. R0.15's `find_bitmap` counted
+     such a run as contiguous, so `f_expand` could return a block past the
+     end of the volume (or FR_INT_ERR from `change_bitmap` when the bits
+     past the last cluster were set). It needs cluster 2 free, which a card
+     never has (the bitmap starts there on every formatter), so the
+     results are the same in practice; the fuzz reaches it by freeing
+     cluster 2.
+   The search still goes round the whole card when nothing is free after
+   the hint, so the 3 s remain for a card used that way without a hint: the
+   app's part is one call of `gbasd_alloc_hint` after mounting (below),
+   which made the first allocation on that card **21-33 ms** (2 + 10
+   sectors read instead of 4105).
+   Cost (`find_bitmap` / `f_getfree` / `bm_sector`): Thumb -O2 +452 bytes of
+   code (ff.c 17017 to 17469 bytes, Butano apps' settings); gbamp3's -O3
+   ARM build −708 bytes (37145 to 36437: R0.15's bit loop unrolled more);
+   no RAM; stack +24 bytes (`create_chain_ex`, which `find_bitmap` is
+   inlined into) and +32 (`f_getfree`). `GBASD_FF_FAST_EXFAT_FREE 0` brings
+   back R0.15's code; only the tests use it.
+7. **exFAT: clusters of 32 MiB** (new in gbaSD; `GBASD_FF_BIG_CLUSTERS`,
+   on). exFAT allows clusters up to 32 MiB (sector and cluster shifts add
+   up to 25 at most). R0.15 kept the cluster size in sectors in a 16-bit
+   `FATFS.csize`: 65536 sectors became 0 and the volume was refused
+   (FR_NO_FILESYSTEM; the kit's own tool could not open it either). Now
+   `csize` is a `DWORD`, the mount checks the exFAT limit instead, and the
+   volume-size check multiplies in 64 bits. Every use of `csize` was
+   checked: the cluster-to-sector math (`clst2sect`, `bitbase`, `f_lseek`,
+   fast-seek link maps, `f_read` / `f_write` multi-sector paths and their
+   clip at the cluster end, `dir_sdi`, `dir_clear`, `f_expand`,
+   `f_getfree`, `f_mkdir`'s folder size, `GBASD_FF_FSIZE32` and
+   `GBASD_FF_OPEN_ENTRY` paths) uses `UINT` / `DWORD` / `LBA_t` or casts to
+   `DWORD` first; a cluster of 32 MiB is 2^25 bytes, so byte counts still
+   fit in 32 bits. `exfat_repair.c`, `alloc_hint.c` and the apps' own uses
+   (gbareader's seek, test helpers) widen it first. FAT12/16/32 keep at
+   most 128 sectors. Cost: `FATFS` grows by 4 bytes (572 to 576 bytes with
+   512-byte sectors; `win` moves from offset 60 to 64 and stays aligned),
+   code −60 bytes (Thumb) / −16 (gbamp3 ARM). With
+   `GBASD_FF_BIG_CLUSTERS 0` (tests only) the old `WORD` and the refusal
+   come back.
+8. **New folders cleared several sectors per write** (new in gbaSD;
+   `GBASD_FF_MULTI_BUF`, 0 = off, per app). `dir_clear` writes zeros over
+   a new folder cluster (`f_mkdir`, a folder that grows), one sector per
+   `disk_write` from the window. With large clusters that is slow: a 1 MiB
+   cluster is 2048 writes, 3.4 s on the SuperCard model, 5.4 s on the
+   Omega, 6.2 s on the EverDrive; 32 MiB clusters took 109 / 174 / 199 s.
+   With `GBASD_FF_MULTI_BUF n` (n > 1) a static buffer of n sectors is
+   zeroed and written n sectors per call, in the same order, to the same
+   sectors (a power cut leaves the same states; the window holds the
+   cluster's first sector afterwards, as before; the FAT stretch fix's
+   order, clear before link, is unchanged). Measured (1 MiB / 32 MiB
+   clusters, `f_mkdir`): SuperCard 3.4 s to 2.5 s (n = 4) / 2.4 s (8);
+   109 s to 75 s (8); Omega 5.4 s to 1.8 s (4 or 8); 174 s to 56 s (8);
+   EverDrive 6.2 s to 5.3 s (4); 199 s to 165 s (8).
+   n = 4 gives nearly all of it; 32 is hardly better than 8 (full table in
+   `docs/large-cards.md`). The rest is the
+   drivers' cost per sector (the folder must be zeroed: FatFs, Linux and
+   Windows treat entries after the first unused one as unused only while
+   the rest is zero). The same buffer serves change 6's read-ahead. Cost:
+   n × 512 bytes of `.bss` (`GBASD_FF_MULTI_BUF_ATTR` places it: Butano and
+   devkitARM put `.bss` in IWRAM, so give
+   `__attribute__((section(".sbss")))` for EWRAM; gbamp3's `.bss` is in
+   EWRAM), +284 bytes of Thumb code with n = 8 (+680 ARM -O3). Not with
+   `FF_FS_REENTRANT` and several volumes (one buffer).
 
 ### Switches (from gbamp3, off by default)
 
 Set in the app's `ffconf.h` (`ff.h` gives each the default when it is not
-set; the fixes' own switches, `GBASD_FF_FAT_STRETCH_FIX` and
-`GBASD_FF_FAT_REMOVE_ORDER_FIX`, default 1, are for the tests only):
+set; the fixes' own switches, `GBASD_FF_FAT_STRETCH_FIX`,
+`GBASD_FF_FAT_REMOVE_ORDER_FIX`, `GBASD_FF_FAST_EXFAT_FREE` and
+`GBASD_FF_BIG_CLUSTERS`, default 1, are for the tests only):
 
 | Switch | Default | With 1 |
 |---|---|---|
@@ -129,7 +226,11 @@ set; the fixes' own switches, `GBASD_FF_FAT_STRETCH_FIX` and
 | `GBASD_FF_FSIZE32` | 0 | `FSIZE_t` stays 32-bit with exFAT (no 64-bit divisions in seeks; a playlist opened a frame later on any card); exFAT sizes of 4 GiB or more read as 4 GiB - 1 (`ld_fsize`); `f_write`'s 4 GiB check applies to exFAT too and `f_lseek`'s clip is gone |
 | `GBASD_FF_OPEN_ENTRY` | 0 | `f_open_entry(fp, parent, fno)` / `f_opendir_entry(dp, parent, fno)` open what `f_readdir` just returned without a second path lookup (the file read-only); `FILINFO` gains `fstat` (exFAT: 2 = contiguous) and `fclust` (start cluster), and on exFAT `fsize` also holds a folder's size |
 
-gbaplanner, gbawriter, gbavocab and gbareader use none; gbamp3 sets all three.
+| `GBASD_FF_MULTI_BUF` | 0 | n > 1: an n-sector static buffer for multi-sector card access: exFAT bitmap read-ahead (change 6) and new-folder zeros n sectors per write (change 8). `GBASD_FF_MULTI_BUF_ATTR` (default empty) gives its section |
+
+gbaplanner, gbawriter, gbavocab and gbareader use none of the first three;
+gbamp3 sets all three. `GBASD_FF_MULTI_BUF 4` (2 KiB) is suggested for
+every app (EWRAM; see "Wiring the large-card helpers").
 
 ### Same code as the apps' copies
 
@@ -147,9 +248,16 @@ the data):
 - with the stretch fix: only `create_chain` (now `create_chain_ex`),
   `dir_next`, and the functions the compiler inlines them into or lays out
   around them (`f_write`, `f_lseek`, `f_mkdir`, ...) differ;
-- with both fixes (the default), against the stretch fix alone: only
-  `dir_remove` differs (gbamp3's flags: also `f_unlink` and `f_rename`,
-  which it is inlined into; host gcc: also the unwind table).
+- with both fixes, against the stretch fix alone: only `dir_remove`
+  differs (gbamp3's flags: also `f_unlink` and `f_rename`, which it is
+  inlined into; host gcc: also the unwind table);
+- all of the above with `GBASD_FF_FAST_EXFAT_FREE 0` and
+  `GBASD_FF_BIG_CLUSTERS 0`; then gbaSD's own `ff.c` of c05eb84 (from
+  git) against today's with those two at 0: identical, for every app's
+  settings and flags; `GBASD_FF_FAST_EXFAT_FREE 1` against 0: only
+  `create_chain_ex` (with `find_bitmap` inlined) and `f_getfree` differ;
+  `GBASD_FF_BIG_CLUSTERS 1` moves the `FATFS` fields after `csize`, so most
+  functions differ (the number is printed).
 
 An app that already uses gbaSD's FatFs is compared with its own copy as
 its git history holds it (the commit before its `ff.c` was deleted).
@@ -199,6 +307,51 @@ flags += ['-I' + str(FATFS)]
 - The objects keep their names (`ff`, `ffunicode`, `exfat_repair`), so the
   `THUMB` set in build.py and the link order work as before.
 
+### Wiring the large-card helpers
+
+`alloc_hint.c` is in `fatfs/` (a Butano app compiles the folder; gbamp3:
+add it to `FATFS_SRC` and to the `THUMB` set, like `exfat_repair`). One
+call after mounting (after `exfat_repair_dir`), with the app's own folder:
+the one its saves go to. It reads that folder's entries (not its
+sub-folders) and starts FatFs' free-cluster search after the highest
+cluster one of them uses (see `alloc_hint.h`). Nothing else changes: the
+search still goes round the card when nothing is free there.
+
+```cpp
+// Butano apps (C++): alloc_hint.h has extern "C"
+#include "alloc_hint.h"
+if (cart_sd_init() || f_mount(&_fatfs, "0:", 1) != FR_OK) return StoreResult::IO_ERROR;
+repair_folders();                       // exfat_repair_dir, as now
+gbasd_alloc_hint(&_fatfs, "/gbawriter");
+```
+
+| App | Where | Path |
+|---|---|---|
+| gbaplanner | `src/app/sd.cpp` `start()`, instead of `planner::core_alloc_hint` | `"/gbaplanner"` (its saves; or `SYS_DIR` if the state files there are written most) |
+| gbawriter | `src/writer_storage.cpp` `Storage::init()`, after `repair_folders()` | `_root` (`/gbawriter`) |
+| gbavocab | `src/vocab_file_io.cpp`, after `f_mount` succeeds | `"/gbavocab"` |
+| gbareader | `src/reader_file.cpp`, after `f_mount` | `"/gbareader"` |
+| gbamp3 | `player/src/main.c`, after `library_repair_dir(LIBRARY_DIR)` | `LIBRARY_DIR` (`0:/gbamp3/GBAMP3.SYS`: its index and state files) |
+
+```c
+/* gbamp3 (C): fs is static in storage.c, so pass NULL */
+#include "alloc_hint.h"
+(void)gbasd_alloc_hint(0, LIBRARY_DIR);
+```
+
+The folder may not exist yet (first start): then it does nothing. Cost:
+one read of the folder (2 sectors for the kit's /LARGE, 3 ms in the models;
+32 entries per sector), no writes, no static RAM, 152 bytes of stack plus
+`f_opendir`'s; code 948 bytes Thumb -O2 (Butano), 784 bytes Thumb -Os
+(gbamp3's `THUMB` set), 1876 bytes ARM -O3.
+
+And in `ffconf.h`, for faster new folders on large clusters (change 8):
+
+```c
+#define GBASD_FF_MULTI_BUF       4                                  /* 2 KiB */
+#define GBASD_FF_MULTI_BUF_ATTR  __attribute__((section(".sbss")))  /* Butano: EWRAM (gbamp3: leave it out) */
+```
+
 ### Calling exfat_repair_dir
 
 ```c
@@ -231,6 +384,20 @@ the switches off and on:
   sets torn at every offset and cut point; fsck.exfat checked). An app
   runs it with its own configuration: `FFCONF=include/ffconf.h sh
   gbasd/tests/fatfs/exfat_repair/run.sh`.
+- `tests/fatfs/bitmap_fuzz.py`: the exFAT free-cluster search and count
+  (change 6) on RAM disks formatted by `f_mkfs` (512-byte to 4 KiB
+  clusters, cluster counts that are not a multiple of 8 or 32, bitmaps of
+  1 to 25 sectors), the bitmap overwritten with fill patterns (random,
+  fragmented, all used but one cluster or one run at sector / word / byte
+  edges and at the end, free only at the end, full, empty; the bits past
+  the last cluster random) and the hint set anywhere (also invalid); then
+  `f_getfree`, `f_write` of K clusters, `f_expand` (opt 1 and 0), and
+  `f_getfree` while the window holds an open file's bitmap changes. Each
+  build (R0.15's code; the fast path with the window only, with 3- and
+  8-sector buffers) is checked against a model, and the fast builds
+  against R0.15: same results, same card image, same sector writes in the
+  same order (only `f_getfree`'s new hint and R0.15's wrap past the last
+  cluster differ; the fuzz must reach the wrap).
 - `tests/fatfs/stretch_cut.py`: exFAT folder growth, a cut after every
   sector write, the folder fragmented and contiguous.
 - `tests/fatfs/growth_cut.py`: folder growth on FAT12, FAT16, FAT32 and
@@ -272,7 +439,7 @@ the switches off and on:
 
 FatFs is by ChaN, under the FatFs licence (a BSD-style licence, kept in the
 header of every FatFs file and quoted in `CREDITS.md`). The gbaSD changes
-and `exfat_repair` are GPL-3.0-or-later like the rest of gbaSD; the FatFs
+and `exfat_repair` and `alloc_hint` are GPL-3.0-or-later like the rest of gbaSD; the FatFs
 licence allows this, provided its notice is kept.
 
 ## Fixed: 8.3 alias after a cut during delete / rename
