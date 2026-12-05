@@ -11,6 +11,8 @@ ROM for all of them:
 | EverDrive GBA Mini | Expected to work, emulator-tested only |
 | EverDrive GBA X5 / X3 | Expected to work, not tested |
 
+Part of halimj's GBA apps: https://halimj.itch.io
+
 The cart is detected once at start-up (EverDrive, then Omega, then
 SuperCard). Holding **L+R** while the app starts skips the EverDrive and
 Omega checks and uses the SuperCard driver.
