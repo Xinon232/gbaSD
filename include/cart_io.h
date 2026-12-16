@@ -17,8 +17,7 @@ extern "C" {
 extern unsigned cart_kind;
 
 /* Checks the cart once per boot (later calls return the first result):
- * EverDrive first, then EZ-Flash Omega, otherwise SuperCard. Holding L+R
- * while it runs skips both checks (SuperCard forced). */
+ * EverDrive first, then EZ-Flash Omega, otherwise SuperCard. */
 unsigned cart_detect(void);
 
 /* Butano apps: detect, then start the SuperCard driver if needed (SDRAM

@@ -33,7 +33,6 @@ share this driver through gbaSD.
      diagnostics, but it does not decide (boards with other NOR chips work).
   4. Sector 0 of the SD card must answer with 55 AA.
   Otherwise the SuperCard driver starts as before.
-  **Hold L+R while the app starts** to skip the EverDrive and Omega checks (SuperCard forced).
 - **SD access.** The Omega maps its kernel over the game ROM while the SD
   card is used, so the driver runs from RAM, maps the kernel for one command
   (up to 4 sectors) at a time and maps the game back after each command.
@@ -94,10 +93,7 @@ releases (the version shown in the apps is unchanged).
 5. **gbamp3:** Update Library with covers; play MP3 and GAC for several
    minutes in Songs and Now Playing (listen for gaps); scroll fast while
    playing; seek; lock (L+R) and unlock; a playlist; convert one MP3 to GAC.
-6. **Every app:** hold L+R while starting: the app must report that there
-   is no SD card (gbamp3: *SD not ready*), because the SuperCard driver
-   finds no SuperCard; nothing else may happen.
-7. Optional: the same with the Omega's in-game menu / reset / sleep options
+6. Optional: the same with the Omega's in-game menu / reset / sleep options
    switched on.
 
 ## Credits

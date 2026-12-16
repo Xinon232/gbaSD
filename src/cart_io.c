@@ -5,15 +5,12 @@
 #include "edgba_driver.h"
 #include "supercard_driver.h"
 
-#define REG_KEYINPUT (*(volatile uint16_t *)0x04000130)
 #define REG_WAITCNT_ (*(volatile uint16_t *)0x04000204)
 
 unsigned cart_kind = CART_UNKNOWN;
 
 unsigned cart_detect(void) {
   if (cart_kind != CART_UNKNOWN) return cart_kind;
-  unsigned held = ~REG_KEYINPUT & 0x3FFu;
-  if ((held & 0x300u) == 0x300u) return cart_kind = CART_SUPERCARD; /* L+R: SuperCard forced */
   /* The EverDrive first: its configuration register is where the Omega
    * check writes its lock value. */
   switch (edgba_detect()) {

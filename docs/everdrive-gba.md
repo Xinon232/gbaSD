@@ -33,7 +33,6 @@ See also [ezflash-omega.md](ezflash-omega.md).
      ([ezflash-omega.md](ezflash-omega.md)), then the SuperCard driver.
   The EverDrive is checked first because its configuration register sits
   where the Omega check writes its lock value.
-  **Hold L+R while the app starts** to skip both checks (SuperCard forced).
 - **SD access.** The GBA drives the SD card itself through the EverDrive's
   registers, as krikzz's edio-gba code does: SD commands with their CRC,
   4-bit data reads (CMD18) and writes (CMD25) with the cart's CRC buffer,
@@ -59,7 +58,7 @@ See also [ezflash-omega.md](ezflash-omega.md).
   reads. A configuration write that would unmap the game ROM or turn on ROM
   writes stops the run.
 - gbareader (its repository): `tests/emu/edgba_test.py` (book import and reading in all those
-  variants, no card, write-protected card, L+R).
+  variants, no card, write-protected card).
 - gbawriter and gbavocab: `tests/emu/ezfo_test.py` runs one script on the
   SuperCard model, the Omega model and the EverDrive model; every screen and
   every file on the card must be identical.
@@ -78,8 +77,6 @@ version.
    back same* and *ROM still unchanged*. Send a photo or `/ezfo-diag.txt`.
 2. **gbareader, gbawriter, gbavocab, gbamp3:** the same steps as items 2 to
    5 of the Omega checklist in [ezflash-omega.md](ezflash-omega.md).
-3. **Every app:** hold L+R while starting: the app must report that there
-   is no SD card (gbamp3: *SD not ready*); nothing else may happen.
 
 ## Credits
 

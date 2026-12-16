@@ -14,8 +14,7 @@ ROM for all of them:
 Part of halimj's GBA apps: https://halimj.itch.io
 
 The cart is detected once at start-up (EverDrive, then Omega, then
-SuperCard). Holding **L+R** while the app starts skips the EverDrive and
-Omega checks and uses the SuperCard driver.
+SuperCard).
 
 ## Contents
 
