@@ -9,7 +9,10 @@
  * Actual ROM executes driver, FatFS, decoder and IRQ. No seeded guest buffers.
  * Serial CMD, 4-bit data latch including LDM bus reads. Explicit synthetic
  * costs: 5 cycles/halfword CMD/poll, 8 cycles/word data; not hardware proof.
+ * Spare SDRAM at 0x08800000 (cart_ram.h): stores there with SDRAM writes on
+ * (mode bit 2) are kept and read back while SDRAM is mapped (bit 0).
  */
+#include "cart_ram.h"
 #include <mgba/internal/arm/arm.h>
 #include <string.h>
 static struct ARMMemory original_memory;
@@ -99,6 +102,7 @@ static void sd_store32(struct ARMCore*c,uint32_t a,int32_t val,int*cycles){
  original_memory.store32(c,a,val,cycles);
 }
 static uint32_t sd_load32(struct ARMCore*c,uint32_t a,int*cycles){
+ if(cart_ram_in(a)&&(sd_mode&1))return cart_ram_load(a,4);
  if(a==0x09000000&&sdimage&&write_active){if(cycles)*cycles+=8;return 0xffffffffu;}
  if(a>=0x09100000&&a<0x09100020&&sdimage){
   if(cycles)*cycles+=8;
@@ -118,6 +122,7 @@ static uint32_t sd_load_multiple(struct ARMCore*c,uint32_t a,int mask,enum LSMDi
  return original_memory.loadMultiple(c,a,mask,direction,cycles);
 }
 static uint32_t sd_load16(struct ARMCore*c,uint32_t a,int*cycles){
+ if(cart_ram_in(a)&&(sd_mode&1))return cart_ram_load(a,2);
  if(a==0x09000000&&sdimage){if(cycles)*cycles+=5;return write_active&&write_response<4?((write_status>>(3-write_response++))&1)*256:256;}
  if(a==0x09800000){if(cycles)*cycles+=5;if(!sdimage)return 0;if(resp_bit<resp_count){unsigned i=resp_bit++;return (response[i/8]>>(7-i%8))&1;}return 1;}
  if(a==0x09100000&&sdimage){
@@ -133,9 +138,14 @@ static void sd_store16(struct ARMCore*c,uint32_t a,int16_t val,int*cycles){
  if(a==0x09fffffe){if(cycles)*cycles+=5;unsigned v=(uint16_t)val;if(getenv("SD_TRACE"))fprintf(stderr,"MODE %04x\n",v);if(mode_step<2){if(v!=0xa55a)exit(34);mode_step++;}else{if(v>7)exit(35);sd_mode=v;if(++mode_step==4)mode_step=0;}return;}
  if(a==0x09440000){if(cycles)*cycles+=5;return;}
  if(a==0x09800000&&sdimage){if(cycles)*cycles+=5;if((sd_mode&3)!=3)exit(36);cmd_shift=(cmd_shift<<1)|((val>>7)&1);if(++cmd_bits==48){cmd_bits=0;sd_command();}return;}
+ if(cart_ram_in(a)&&(sd_mode&4)){cart_ram_store16(a,(uint16_t)val);return;}
  /* SDRAM writes on (mode bit 2): this store would change the ROM image. */
  if(a>=0x08000000&&a<0x0a000000&&(sd_mode&4)){fprintf(stderr,"ROM WRITE %08X WITH SDRAM WRITES ON\n",a);exit(39);}
  original_memory.store16(c,a,val,cycles);
+}
+static uint32_t sd_load8(struct ARMCore*c,uint32_t a,int*cycles){
+ if(cart_ram_in(a)&&(sd_mode&1))return cart_ram_load(a,1);
+ return original_memory.load8(c,a,cycles);
 }
 static void model_install(struct mCore*c){
  model_core=c;sdhc=getenv("SDHC")!=NULL;
@@ -145,5 +155,5 @@ static void model_install(struct mCore*c){
  if(image_size>0x400000ull*524288){fprintf(stderr,"SD image above 2 TiB (SDUC) not modeled\n");exit(48);}
  const char*d=getenv("SD_DELAY_POLLS");configured_delay=d?strtoul(d,0,0):0;d=getenv("SD_FAIL_READ");fail_read=d?strtoul(d,0,0):0;
  d=getenv("SD_FAIL_WRITE");fail_write=d?strtoul(d,0,0):0;
- struct ARMCore*cpu=c->cpu;original_memory=cpu->memory;cpu->memory.store32=sd_store32;cpu->memory.load32=sd_load32;cpu->memory.load16=sd_load16;cpu->memory.store16=sd_store16;cpu->memory.loadMultiple=sd_load_multiple;
+ struct ARMCore*cpu=c->cpu;original_memory=cpu->memory;cpu->memory.store32=sd_store32;cpu->memory.load32=sd_load32;cpu->memory.load16=sd_load16;cpu->memory.store16=sd_store16;cpu->memory.load8=sd_load8;cpu->memory.loadMultiple=sd_load_multiple;
 }

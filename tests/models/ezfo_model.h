@@ -34,7 +34,11 @@
  * 16-bit registers) and the card's size never reaches the GBA, so any image
  * up to 2 TiB works as it is; it is read and written in place (fseeko),
  * never loaded into memory.
- * Not hardware proof: timings are synthetic. */
+ * Not hardware proof: timings are synthetic. * Spare PSRAM at 0x08800000 (cart_ram.h) takes 16-bit stores while the game
+ * page is mapped (an assumption: real Omega PSRAM writes are not documented;
+ * apps check them at run time) and reads them back there.
+ */
+#include "cart_ram.h"
 #include <mgba/internal/arm/arm.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +203,7 @@ static int ez_load16(uint32_t a, uint32_t *out) {
   return 1;
 }
 static void ez_store16_hook(struct ARMCore *c, uint32_t a, int16_t v, int *cy) {
+  if (!EZ_KERNEL && cart_ram_in(a)) { cart_ram_store16(a, (uint16_t)v); return; }
   if (ez_store16(a, (uint16_t)v)) { if (cy) *cy += 5; return; }
   original_memory.store16(c, a, v, cy);
 }
@@ -215,15 +220,18 @@ static void ez_store8_hook(struct ARMCore *c, uint32_t a, int8_t v, int *cy) {
   original_memory.store8(c, a, v, cy);
 }
 static uint32_t ez_load16_hook(struct ARMCore *c, uint32_t a, int *cy) {
+  if (!EZ_KERNEL && cart_ram_in(a)) return cart_ram_load(a, 2);
   uint32_t v;
   if (ez_load16(a, &v)) { if (cy) *cy += 5; return v; }
   return original_memory.load16(c, a, cy);
 }
 static uint32_t ez_load32_hook(struct ARMCore *c, uint32_t a, int *cy) {
+  if (!EZ_KERNEL && cart_ram_in(a)) return cart_ram_load(a, 4);
   if (EZ_KERNEL && ez_rom(a)) { if (ez_window(a)) ez_fail(79, "32-bit cart access", a); uint32_t lo, hi; ez_load16(a, &lo); ez_load16(a + 2, &hi); return lo | hi << 16; }
   return original_memory.load32(c, a, cy);
 }
 static uint32_t ez_load8_hook(struct ARMCore *c, uint32_t a, int *cy) {
+  if (!EZ_KERNEL && cart_ram_in(a)) return cart_ram_load(a, 1);
   if (EZ_KERNEL && ez_rom(a)) { if (ez_window(a)) ez_fail(79, "8-bit cart access", a); uint32_t v; ez_load16(a & ~1u, &v); return (a & 1) ? v >> 8 : v & 255; }
   return original_memory.load8(c, a, cy);
 }

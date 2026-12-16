@@ -32,7 +32,11 @@
  * SDXC card without SDHC too, and its CSD C_SIZE is the image's size (up to
  * 2 TiB; smaller images keep the fixed CSD). 32-bit block addresses; the
  * image is read and written in place (fseeko), never loaded into memory.
- * Not hardware proof: timings are synthetic. */
+ * Not hardware proof: timings are synthetic. * CFG bit 2 (ROM write enable) makes 16-bit stores to the spare PSRAM at
+ * 0x08800000 (cart_ram.h) stick; any other ROM-space store with it on fails
+ * (95), as does a CFG write that leaves it on while the SD card is used.
+ */
+#include "cart_ram.h"
 #include <mgba/internal/arm/arm.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -315,6 +319,7 @@ static int ed_load16(uint32_t a, uint32_t *out) {
 static int ed_store16(uint32_t a, uint16_t v) {
   if (a < 0x08000000 || a >= 0x0E000000) return 0;
   if (!ed_window(a)) {
+    if (ed_cfg & 4) { if (!cart_ram_in(a)) ed_fail(95, "ROM write outside the spare PSRAM with writes on", a); cart_ram_store16(a, v); return 1; }
     if (a >= 0x09FE0000 && a < 0x09FE0400) ed_eep_writes++;
     ed_rom_writes++; return 1;   /* PSRAM writes off */
   }
@@ -325,9 +330,9 @@ static int ed_store16(uint32_t a, uint16_t v) {
   case 0x00:
     ed_cfg_writes++;
     if (!(v & 2)) ed_fail(94, "CFG write unmaps PSRAM (the game would crash)", v);
-    if (v & 4) ed_fail(95, "CFG write turns PSRAM writes on", v);
     ed_cfg = v; ed_regs_on = v & 1; return 1;
-  case 0x08: { unsigned n = ed_clocks(); for (unsigned i = 0; i < n; i++) ed_cmd_clock_out((v >> (7 - i % 8)) & 1); return 1; }
+  case 0x08: if (ed_cfg & 4) ed_fail(95, "SD command with PSRAM writes on", v);
+    { unsigned n = ed_clocks(); for (unsigned i = 0; i < n; i++) ed_cmd_clock_out((v >> (7 - i % 8)) & 1); return 1; }
   case 0x09: ed_dat_write(v); return 1;
   case 0x0A: ed_sd_cfg = v; return 1;
   case 0x0B: if (v == 0) { ed_ram_pos = 0; ed_ram_fill = 0; } return 1;
@@ -340,6 +345,7 @@ static void ed_store16_hook(struct ARMCore *c, uint32_t a, int16_t v, int *cy) {
 }
 static uint32_t ed_load16_hook(struct ARMCore *c, uint32_t a, int *cy) {
   uint32_t v;
+  if (cart_ram_in(a)) return cart_ram_load(a, 2);
   if (ed_load16(a, &v)) { if (cy) *cy += 5; return v; }
   return original_memory.load16(c, a, cy);
 }
@@ -352,10 +358,12 @@ static void ed_store8_hook(struct ARMCore *c, uint32_t a, int8_t v, int *cy) {
   original_memory.store8(c, a, v, cy);
 }
 static uint32_t ed_load32_hook(struct ARMCore *c, uint32_t a, int *cy) {
+  if (cart_ram_in(a)) return cart_ram_load(a, 4);
   if (ed_regs_on && a >= ED_BASE && a < ED_BASE + 0x212) ed_fail(96, "32-bit register read", a);
   return original_memory.load32(c, a, cy);
 }
 static uint32_t ed_load8_hook(struct ARMCore *c, uint32_t a, int *cy) {
+  if (cart_ram_in(a)) return cart_ram_load(a, 1);
   if (ed_regs_on && a >= ED_BASE && a < ED_BASE + 0x212) ed_fail(96, "8-bit register read", a);
   return original_memory.load8(c, a, cy);
 }
