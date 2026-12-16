@@ -267,9 +267,11 @@ EZFO_OUTER_CODE unsigned ezfo_write(const void *buffer, uint32_t lba, unsigned c
   return 0;
 }
 
-static EZFO_FAR unsigned header_same(const uint16_t *saved);
-static EZFO_PROBE_CODE unsigned header_same(const uint16_t *saved) {
+/* Maps `page` and tells whether our ROM header is there. */
+static EZFO_FAR unsigned map_same(unsigned page, const uint16_t *saved);
+static EZFO_PROBE_CODE unsigned map_same(unsigned page, const uint16_t *saved) {
   unsigned same = 1;
+  cart_reg(0x09880000u, (uint16_t)page);
   spin(5000);
   for (unsigned i = 0; i < 16; i++)
     if (R16(0x080000A0u + i * 2u) != saved[i]) same = 0;
@@ -285,9 +287,7 @@ static EZFO_PROBE_CODE unsigned header_same(const uint16_t *saved) {
  * without touching ROM. */
 static EZFO_FAR void probe(const uint16_t *saved, struct ezfo_probe *p);
 static EZFO_PROBE_CODE void probe(const uint16_t *saved, struct ezfo_probe *p) {
-  unsigned same;
-  cart_reg(0x09880000u, PAGE_KERNEL);
-  p->header_gone = !header_same(saved);
+  p->header_gone = !map_same(PAGE_KERNEL, saved);
   if (p->header_gone) {
     R16(0x09000000u) = 0xF0;
     R16(0x09000000u + 0x555u * 2u) = 0xAA;
@@ -296,23 +296,12 @@ static EZFO_PROBE_CODE void probe(const uint16_t *saved, struct ezfo_probe *p) {
     p->nor_id = R16(0x09000000u + 0xEu * 2u);
     R16(0x09000000u) = 0xF0;
   }
-  cart_reg(0x09880000u, PAGE_PSRAM);
-  same = header_same(saved);
-  if (p->header_gone && !same) {
-    cart_reg(0x09880000u, PAGE_PSRAM_BLUE);
-    if (header_same(saved)) {
-      cart_reg(0x09880000u, PAGE_KERNEL_BLUE);
-      unsigned hidden = !header_same(saved);
-      cart_reg(0x09880000u, PAGE_PSRAM_BLUE);
-      same = header_same(saved);
-      if (hidden && same) {
-        page_kernel = PAGE_KERNEL_BLUE;
-        page_psram = PAGE_PSRAM_BLUE;
-        p->blue = 1;
-      } else {
-        same = 0;
-      }
-    }
+  unsigned same = map_same(PAGE_PSRAM, saved);
+  if (p->header_gone && !same && map_same(PAGE_PSRAM_BLUE, saved) && !map_same(PAGE_KERNEL_BLUE, saved) &&
+      (same = map_same(PAGE_PSRAM_BLUE, saved)) != 0) {
+    page_kernel = PAGE_KERNEL_BLUE;
+    page_psram = PAGE_PSRAM_BLUE;
+    p->blue = 1;
   }
   p->header_back = (uint8_t)same;
   if (p->header_gone && !same) {
