@@ -367,6 +367,10 @@ static uint32_t ed_load8_hook(struct ARMCore *c, uint32_t a, int *cy) {
   if (ed_regs_on && a >= ED_BASE && a < ED_BASE + 0x212) ed_fail(96, "8-bit register read", a);
   return original_memory.load8(c, a, cy);
 }
+static uint32_t ed_loadm_hook(struct ARMCore *c, uint32_t a, int mask, enum LSMDirection d, int *cy) {
+  if (cart_ram_in(a)) return cart_ram_ldm(c, a, mask, d);
+  return original_memory.loadMultiple(c, a, mask, d, cy);
+}
 static void model_install(struct mCore *c) {
   model_core = c;
   const char *p = getenv("SD_IMAGE");
@@ -389,6 +393,7 @@ static void model_install(struct mCore *c) {
   cpu->memory.store16 = ed_store16_hook; cpu->memory.load16 = ed_load16_hook;
   cpu->memory.store32 = ed_store32_hook; cpu->memory.store8 = ed_store8_hook;
   cpu->memory.load32 = ed_load32_hook; cpu->memory.load8 = ed_load8_hook;
+  cpu->memory.loadMultiple = ed_loadm_hook;
 }
 /* One line a test can parse; call at the end of a run. */
 __attribute__((unused)) static void ed_report(FILE *f) {

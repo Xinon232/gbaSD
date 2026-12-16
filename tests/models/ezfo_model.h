@@ -236,6 +236,7 @@ static uint32_t ez_load8_hook(struct ARMCore *c, uint32_t a, int *cy) {
   return original_memory.load8(c, a, cy);
 }
 static uint32_t ez_loadm_hook(struct ARMCore *c, uint32_t a, int mask, enum LSMDirection d, int *cy) {
+  if (!EZ_KERNEL && cart_ram_in(a)) return cart_ram_ldm(c, a, mask, d);
   if (EZ_KERNEL && ez_rom(a)) ez_fail(78, "load-multiple from cart in kernel mode", a);
   return original_memory.loadMultiple(c, a, mask, d, cy);
 }

@@ -7,6 +7,9 @@
 #pragma once
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <mgba/internal/arm/arm.h>
 #define CART_RAM_LO 0x08800000u
 #define CART_RAM_HI 0x09000000u
 static uint16_t cart_ram[(CART_RAM_HI - CART_RAM_LO) / 2];
@@ -21,4 +24,13 @@ static uint32_t cart_ram_load(uint32_t a, unsigned bytes) {
   if (bytes == 1) { uint16_t v = *cart_ram_at(a & ~1u); return (a & 1) ? v >> 8 : v & 255u; }
   if (bytes == 2) return *cart_ram_at(a & ~1u);
   a &= ~3u; return *cart_ram_at(a) | (uint32_t)*cart_ram_at(a + 2) << 16;
+}
+/* LDM from the spare RAM (a word copy loop compiles to ldmia): the
+ * registers in `mask`, lowest first, from a word-aligned start; returns the
+ * address after the block (mGBA's loadMultiple, increment modes only). */
+static uint32_t cart_ram_ldm(struct ARMCore *c, uint32_t a, int mask, enum LSMDirection d) {
+  if (d != LSM_IA && d != LSM_IB) { fprintf(stderr, "CART RAM LDM direction %d\n", (int)d); exit(97); }
+  if (d == LSM_IB) a += 4;
+  for (int i = 0; i < 16; i++) if (mask & (1 << i)) { c->gprs[i] = (int32_t)cart_ram_load(a, 4); a += 4; }
+  return d == LSM_IB ? a - 4 : a;
 }

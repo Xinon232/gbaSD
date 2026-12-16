@@ -118,6 +118,7 @@ static uint32_t sd_load32(struct ARMCore*c,uint32_t a,int*cycles){
  return original_memory.load32(c,a,cycles);
 }
 static uint32_t sd_load_multiple(struct ARMCore*c,uint32_t a,int mask,enum LSMDirection direction,int*cycles){
+ if(cart_ram_in(a)&&(sd_mode&1))return cart_ram_ldm(c,a,mask,direction);
  if(a==0x09100000&&sdimage){if(direction!=LSM_IA)exit(42);uint32_t at=a;for(int i=0;i<16;i++)if(mask&(1<<i)){c->gprs[i]=sd_load32(c,at,cycles);at+=4;}return at;}
  return original_memory.loadMultiple(c,a,mask,direction,cycles);
 }
