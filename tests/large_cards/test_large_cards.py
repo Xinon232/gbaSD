@@ -48,7 +48,7 @@ DEVKITARM = os.environ.get('DEVKITARM', '/opt/devkitpro/devkitARM')
 GBAFIX = Path(os.environ.get('DEVKITPRO', '/opt/devkitpro')) / 'tools' / 'bin' / 'gbafix'
 MOVED = '/LARGE/SUB/Written near the end.txt'
 EMU_MODELS = {'supercard': ([], {'SDHC': '1'}), 'omega': (['-DEZFO_MODEL'], {}),
-              'omega-irq-hook': (['-DEZFO_MODEL'], {'EZFO_IRQ_HOOK': '1'}), 'everdrive': (['-DEDGBA_MODEL'], {'SDHC': '1'})}
+              'omega-irq-hook': (['-DEZFO_MODEL'], {'EZFO_IRQ_HOOK': '1'}), 'omega-blue': (['-DEZFO_MODEL'], {'EZFO_BLUE': '1'}), 'everdrive': (['-DEDGBA_MODEL'], {'SDHC': '1'})}
 # --timing: ROMs with R0.15's search and with the fast search without the hint,
 # on these models and exFAT cards (the default ROM: fast search with the hint)
 EWRAM_BUF = '-DGBASD_FF_MULTI_BUF_ATTR=__attribute__((section(".sbss")))'

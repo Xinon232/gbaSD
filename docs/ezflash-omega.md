@@ -10,6 +10,11 @@ share this driver through gbaSD.
   hardware reports are welcome (checklist below).
 - **EZ-Flash Omega:** the target. **Omega Definitive Edition (DE):** expected
   to work (its kernel uses the same SD routines and pages), not tested.
+- **Omega DE B (blue board, 2026, ezbluekernel):** supported since this
+  release, not yet tested on hardware. Its kernel starts games from SD at
+  PSRAM page 0x0400 (not 0x0200) and runs itself at page 0x0001 (not
+  0x8002); the check below finds which board it is. Before, the app stopped
+  on a red screen on this board.
 - **Start the ROM from the SD card (PSRAM).** Writing it to the Omega's NOR
   flash is not supported: the app then stops on a red screen at start.
 - One ROM for all supported carts.
@@ -22,7 +27,9 @@ share this driver through gbaSD.
   2. The EverDrive GBA is checked next (see [everdrive-gba.md](everdrive-gba.md));
      only if it is not one does the Omega check below run.
   3. The Omega kernel is mapped for a moment: the ROM header must disappear
-     and come back afterwards. The NOR flash ID is read and kept for the
+     and come back afterwards. When it does not come back at PSRAM page 0x0200,
+     page 0x0400 is tried (Omega DE B); there the kernel page 0x0001 must
+     hide the header as well, and those two pages are used from then on. The NOR flash ID is read and kept for the
      diagnostics, but it does not decide (boards with other NOR chips work).
   4. Sector 0 of the SD card must answer with 55 AA.
   Otherwise the SuperCard driver starts as before.

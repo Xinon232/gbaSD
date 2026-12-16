@@ -31,6 +31,7 @@ struct ezfo_probe {
   uint8_t irq_hook;       /* the kernel's in-game IRQ hook was found */
   uint16_t sd_polls;      /* busy polls for that read */
   uint8_t write_failed;   /* a write timed out: writes are refused from then on */
+  uint8_t blue;           /* Omega DE B (blue board): kernel page 0x0001, game at PSRAM page 0x0400 */
 };
 extern struct ezfo_probe ezfo_probe_info;
 

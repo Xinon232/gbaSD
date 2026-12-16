@@ -64,8 +64,16 @@
 #define REG_IME 0x04000208u
 #define REG_WAITCNT 0x04000204u
 
+/* Omega and Omega DE (green and black boards): kernel page 0x8002, the game
+ * in PSRAM at page 0x0200. Omega DE B (blue board, ezbluekernel): the
+ * register takes page + mode (1 = kernel, 0 = game); the kernel is page
+ * 0x0000 and games from the SD card start at PSRAM page 0x0400. probe()
+ * finds which one this is; the pages live in RAM because they are read
+ * while the kernel is mapped. */
 #define PAGE_PSRAM 0x0200u
 #define PAGE_KERNEL 0x8002u
+#define PAGE_PSRAM_BLUE 0x0400u
+#define PAGE_KERNEL_BLUE 0x0001u
 #define SD_WINDOW 0x09E00000u
 #define SD_BUSY 0xEEE1u
 #define SD_TIMEOUT 0x100000u /* kernel Wait_SD_Response */
@@ -76,6 +84,7 @@ uint8_t ezfo_irq_live;
 /* Built at run time: with its in-game patches on, the kernel rewrites every
  * literal 0x03007FFC in the ROM image (this code's copy included). */
 static volatile uint32_t irq_vector_base = 0x03007F00u;
+static volatile uint16_t page_kernel = PAGE_KERNEL, page_psram = PAGE_PSRAM;
 
 struct window {
   uint16_t ime, waitcnt;
@@ -140,13 +149,13 @@ static EZFO_CODE void enter(struct window *w) {
   w->waitcnt = R16(REG_WAITCNT);
   R16(REG_WAITCNT) = (uint16_t)(w->waitcnt & ~0x001Cu);
   ezfo_busy = 1;
-  cart_reg(0x09880000u, PAGE_KERNEL);
+  cart_reg(0x09880000u, page_kernel);
   R16(REG_IME) = ime;
 }
 
 static EZFO_CODE void leave(struct window *w) {
   R16(REG_IME) = 0;
-  cart_reg(0x09880000u, PAGE_PSRAM);
+  cart_reg(0x09880000u, page_psram);
   ezfo_busy = 0;
   R16(REG_WAITCNT) = w->waitcnt;
   if (w->hooked) R32(irq_vector_base + 0xFCu) = w->vector;
@@ -258,19 +267,28 @@ EZFO_OUTER_CODE unsigned ezfo_write(const void *buffer, uint32_t lba, unsigned c
   return 0;
 }
 
-/* Runs with interrupts off. Maps the kernel, compares the ROM header and
- * reads the NOR ID, maps the game back. Something is badly wrong when the
- * header does not come back (the ROM is not on the PSRAM page, e.g. it was
- * installed to NOR): then it stops on a red screen without touching ROM. */
-static EZFO_FAR void probe(const uint16_t *saved, struct ezfo_probe *p);
-static EZFO_PROBE_CODE void probe(const uint16_t *saved, struct ezfo_probe *p) {
+static EZFO_FAR unsigned header_same(const uint16_t *saved);
+static EZFO_PROBE_CODE unsigned header_same(const uint16_t *saved) {
   unsigned same = 1;
-  cart_reg(0x09880000u, PAGE_KERNEL);
   spin(5000);
   for (unsigned i = 0; i < 16; i++)
     if (R16(0x080000A0u + i * 2u) != saved[i]) same = 0;
-  p->header_gone = !same;
-  if (!same) {
+  return same;
+}
+
+/* Runs with interrupts off. Maps the kernel, compares the ROM header and
+ * reads the NOR ID, maps the game back. When the game does not come back at
+ * PSRAM page 0x0200 it tries 0x0400, the Omega DE B (blue board); there the
+ * kernel is page 0x0001, which must hide the game as well. Something is badly
+ * wrong when the header comes back at neither page (the ROM is not in
+ * PSRAM, e.g. it was installed to NOR): then it stops on a red screen
+ * without touching ROM. */
+static EZFO_FAR void probe(const uint16_t *saved, struct ezfo_probe *p);
+static EZFO_PROBE_CODE void probe(const uint16_t *saved, struct ezfo_probe *p) {
+  unsigned same;
+  cart_reg(0x09880000u, PAGE_KERNEL);
+  p->header_gone = !header_same(saved);
+  if (p->header_gone) {
     R16(0x09000000u) = 0xF0;
     R16(0x09000000u + 0x555u * 2u) = 0xAA;
     R16(0x09000000u + 0x2AAu * 2u) = 0x55;
@@ -279,10 +297,23 @@ static EZFO_PROBE_CODE void probe(const uint16_t *saved, struct ezfo_probe *p) {
     R16(0x09000000u) = 0xF0;
   }
   cart_reg(0x09880000u, PAGE_PSRAM);
-  spin(5000);
-  same = 1;
-  for (unsigned i = 0; i < 16; i++)
-    if (R16(0x080000A0u + i * 2u) != saved[i]) same = 0;
+  same = header_same(saved);
+  if (p->header_gone && !same) {
+    cart_reg(0x09880000u, PAGE_PSRAM_BLUE);
+    if (header_same(saved)) {
+      cart_reg(0x09880000u, PAGE_KERNEL_BLUE);
+      unsigned hidden = !header_same(saved);
+      cart_reg(0x09880000u, PAGE_PSRAM_BLUE);
+      same = header_same(saved);
+      if (hidden && same) {
+        page_kernel = PAGE_KERNEL_BLUE;
+        page_psram = PAGE_PSRAM_BLUE;
+        p->blue = 1;
+      } else {
+        same = 0;
+      }
+    }
+  }
   p->header_back = (uint8_t)same;
   if (p->header_gone && !same) {
     R16(0x04000000u) = 0;
@@ -294,7 +325,7 @@ static EZFO_PROBE_CODE void probe(const uint16_t *saved, struct ezfo_probe *p) {
 EZFO_OUTER_CODE unsigned ezfo_detect(void) {
   uint16_t saved[16];
   struct ezfo_probe *p = &ezfo_probe_info;
-  p->nor_id = 0; p->header_gone = p->header_back = p->sd_answer = p->irq_hook = p->write_failed = 0; p->sd_polls = 0;
+  p->nor_id = 0; p->blue = 0; p->header_gone = p->header_back = p->sd_answer = p->irq_hook = p->write_failed = 0; p->sd_polls = 0;
   /* SuperCard: SDRAM mapped, SD interface off, SDRAM writes off. A SuperCard
    * then ignores the Omega's unlock writes below; an Omega ignores this. */
   R16(0x09FFFFFEu) = 0xA55A; R16(0x09FFFFFEu) = 0xA55A;

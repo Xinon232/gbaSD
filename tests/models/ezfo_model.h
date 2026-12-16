@@ -26,6 +26,9 @@
  * EZFO_IRQ_HOOK (simulate the kernel's in-game patch: literals 03007FFC in
  * the ROM become 03007FF4 and the BIOS IRQ vector points to a stub at the end
  * of the ROM that jumps through 03007FF4).
+ * EZFO_BLUE=1: the Omega DE B (blue board, ezbluekernel): the game is at
+ * page 0x0400 and the kernel at 0x0001; pages 0x0200 and 0x8002 then show
+ * other memory (no game, no SD).
  * EZFO_TRACE=1 prints every SD command and, at exit, the CPU's PC.
  * Large cards (gbaSD tests/large_cards): the cart takes a 32-bit LBA (two
  * 16-bit registers) and the card's size never reaches the GBA, so any image
@@ -47,6 +50,7 @@ static unsigned char *sdimage;
 static unsigned sd_reads, sd_writes, read_cmds, multi_cmds, stop_cmds, high_reads, max_lba, sdhc;
 static unsigned configured_delay, cmd8_seen; /* scsd_model.h names some runners print */
 /* Omega state */
+static unsigned ez_game = 0x200, ez_kern = 0x8002;
 static unsigned ez_page = 0x200, ez_step, ez_unlocked, ez_ctl, ez_lba, ez_busy, ez_delay = 64;
 static unsigned ez_nor_id = 0x223D, ez_nor_mode, ez_nor_step, ez_nor_left_in_id;
 static unsigned ez_cmds_read, ez_cmds_write, ez_fail_read, ez_fail_write, ez_fail_count = 1, ez_stuck;
@@ -54,7 +58,8 @@ static unsigned ez_kernel_entries, ez_irq_in_kernel, ez_locked_rom_writes, ez_bu
 static unsigned ez_irq_stub;
 static uint16_t ez_buf[1024];
 static const char ez_kernel_title[16] = "EZ-OMEGA KERNEL";
-#define EZ_KERNEL (ez_page != 0x200)
+#define EZ_KERNEL (ez_page != ez_game)   /* the game ROM is not mapped */
+#define EZ_SD (ez_page == ez_kern)        /* the kernel, with the SD interface */
 static void ez_fail(int code, const char *what, uint32_t a) {
   fprintf(stderr, "EZFO MODEL: %s at %08X (pc %08X, page %04X)\n", what, a,
           ((struct ARMCore *)model_core->cpu)->gprs[15], ez_page);
@@ -115,10 +120,11 @@ static void ez_command(unsigned cnt) {
 }
 static void ez_set_page(unsigned v) {
   struct ARMCore *cpu = model_core->cpu;
-  if (v != 0x200 && v != 0x8002) ez_fail(62, "unsupported ROM page", v);
+  if (v != 0x200 && v != 0x8002 && v != 0x400 && v != 0x0001) ez_fail(62, "unsupported ROM page", v);
   if (ez_rom(cpu->gprs[15])) ez_fail(61, "ROM page switched while executing from ROM", v);
   if (v == ez_page) return;
-  if (v == 0x8002) {
+  if (ez_page != ez_game && v != ez_game) { ez_page = v; return; }
+  if (v != ez_game) {
     ez_kernel_entries++;
     io_start = mTimingGlobalTime(model_core->timing);
     io_sample_start = model_stats ? model_core->busRead32(model_core, model_stats + 32) : 0;
@@ -149,13 +155,14 @@ static int ez_store16(uint32_t a, uint16_t v) {
     case 0x09400000: if (v > 3) ez_fail(63, "bad SD control", v); ez_ctl = v; return 1;
     case 0x09600000: ez_lba = (ez_lba & 0xFFFF0000u) | v; return 1;
     case 0x09620000: ez_lba = (ez_lba & 0xFFFFu) | ((unsigned)v << 16); return 1;
-    case 0x09640000: if (!EZ_KERNEL) ez_fail(67, "SD command outside kernel mode", v); ez_command(v); return 1;
+    case 0x09640000: if (!EZ_SD) ez_fail(67, "SD command outside kernel mode", v); ez_command(v); return 1;
     case 0x09860000: case 0x09C00000: case 0x09420000: case 0x096E0000: case 0x09700000: return 1;
     }
     ez_fail(68, "unknown register write while unlocked", a);
   }
   if (EZ_KERNEL) {
     if (ez_window(a)) {
+      if (!EZ_SD) ez_fail(69, "SD window write outside the kernel page", a);
       if (ez_ctl != 3) ez_fail(69, "SD buffer write without read state", a);
       ez_buf[(a - 0x09E00000) >> 1] = v; ez_buffer_written = 1; return 1;
     }
@@ -176,6 +183,7 @@ static int ez_store16(uint32_t a, uint16_t v) {
 static int ez_load16(uint32_t a, uint32_t *out) {
   if (!ez_rom(a) || !EZ_KERNEL) return 0;
   if (ez_window(a)) {
+    if (!EZ_SD) ez_fail(76, "SD window read outside the kernel page", a);
     if (ez_ctl == 3 && a == 0x09E00000) {
       if (ez_stuck || ez_busy) { if (ez_busy) ez_busy--; *out = 0xEEE1; return 1; }
       *out = 0; return 1;
@@ -184,6 +192,7 @@ static int ez_load16(uint32_t a, uint32_t *out) {
     if (ez_busy && !ez_stuck) ez_fail(77, "SD buffer read before the response", a);
     *out = ez_buf[(a - 0x09E00000) >> 1]; return 1;
   }
+  if (a >= 0x080000A0 && a < 0x080000C0 && !EZ_SD) { *out = 0xFFFF; return 1; }
   if (a >= 0x080000A0 && a < 0x080000C0) { unsigned o = a - 0x080000A0; *out = (uint8_t)ez_kernel_title[o & 15] | ((uint8_t)ez_kernel_title[(o + 1) & 15] << 8); return 1; }
   if (a >= 0x09000000 && a < 0x09001000) { *out = ez_nor_mode && a == 0x09000000 + 0xE * 2 ? ez_nor_id : 0xFFFF; return 1; }
   ez_fail(78, "game ROM data read in kernel mode", a);
@@ -265,6 +274,7 @@ static void model_install(struct mCore *c) {
     fseeko(image_file, 0, SEEK_END); image_size = ftello(image_file); rewind(image_file);
     sdimage = malloc(1);
   }
+  if (getenv("EZFO_BLUE")) { ez_game = ez_page = 0x400; ez_kern = 0x0001; }
   if ((p = getenv("EZFO_NOR_ID"))) ez_nor_id = strtoul(p, 0, 0);
   if ((p = getenv("EZFO_DELAY_POLLS"))) ez_delay = strtoul(p, 0, 0);
   configured_delay = ez_delay;
