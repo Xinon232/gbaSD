@@ -4,6 +4,9 @@
 #if FF_FS_EXFAT
 
 #include "diskio.h"
+#if GBASD_EVERDRIVE_PRO
+#include "edgba_pro.h"
+#endif
 
 #if FF_MAX_SS == FF_MIN_SS
 #define XR_SS(fs) ((UINT)FF_MAX_SS)
@@ -217,6 +220,9 @@ int exfat_repair_dir(FATFS* fs, const TCHAR* path, int with_parents) {
   UINT n, i, root;
   int total = 0, r;
 
+#if GBASD_EVERDRIVE_PRO
+  if (edpro_on) return 0;
+#endif
   if (fs && fs->fs_type && fs->fs_type != FS_EXFAT) return 0;
   if (!with_parents) return xr_one(path);
   for (n = 0; path[n]; ++n) {

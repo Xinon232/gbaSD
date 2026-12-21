@@ -22,6 +22,12 @@
 #include <string.h>
 #include "ff.h"			/* Declarations of FatFs API */
 #include "diskio.h"		/* Declarations of device I/O functions */
+#if GBASD_EVERDRIVE_PRO	/* gbaSD: EverDrive GBA Pro: its own file system is used (src/edgba_pro.c) */
+#include "edgba_pro.h"
+#define EDPRO(call)	do { if (edpro_on) return call; } while (0)
+#else
+#define EDPRO(call)	do { } while (0)
+#endif
 
 
 /*--------------------------------------------------------------------------
@@ -3774,6 +3780,13 @@ static FRESULT mount_volume (	/* FR_OK(0): successful, !=0: an error occurred */
 	if (stat & STA_NOINIT) { 			/* Check if the initialization succeeded */
 		return FR_NOT_READY;			/* Failed to initialize due to no medium or hard error */
 	}
+#if GBASD_EVERDRIVE_PRO
+	if (edpro_on) {		/* gbaSD: the cart's own file system */
+		edpro_mount(fs);
+		fs->id = ++Fsid;
+		return FR_OK;
+	}
+#endif
 	if (!FF_FS_READONLY && mode && (stat & STA_PROTECT)) { /* Check disk write protection if needed */
 		return FR_WRITE_PROTECTED;
 	}
@@ -4075,6 +4088,7 @@ FRESULT f_open (
 	BYTE mode			/* Access mode and open mode flags */
 )
 {
+	EDPRO(edpro_f_open(fp, path, mode));
 	FRESULT res;
 	DIR dj;
 	FATFS *fs;
@@ -4273,6 +4287,7 @@ FRESULT f_read (
 	UINT* br	/* Number of bytes read */
 )
 {
+	EDPRO(edpro_f_read(fp, buff, btr, br));
 	FRESULT res;
 	FATFS *fs;
 	DWORD clst;
@@ -4373,6 +4388,7 @@ FRESULT f_write (
 	UINT* bw			/* Number of bytes written */
 )
 {
+	EDPRO(edpro_f_write(fp, buff, btw, bw));
 	FRESULT res;
 	FATFS *fs;
 	DWORD clst;
@@ -4495,6 +4511,7 @@ FRESULT f_sync (
 	FIL* fp		/* Open file to be synced */
 )
 {
+	EDPRO(edpro_f_sync(fp));
 	FRESULT res;
 	FATFS *fs;
 	DWORD tm;
@@ -4576,6 +4593,7 @@ FRESULT f_close (
 	FIL* fp		/* Open file to be closed */
 )
 {
+	EDPRO(edpro_f_close(fp));
 	FRESULT res;
 	FATFS *fs;
 
@@ -4794,6 +4812,7 @@ FRESULT f_lseek (
 	FSIZE_t ofs		/* File pointer from top of file */
 )
 {
+	EDPRO(edpro_f_lseek(fp, ofs));
 	FRESULT res;
 	FATFS *fs;
 	DWORD clst, bcs;
@@ -4958,6 +4977,7 @@ FRESULT f_opendir (
 	const TCHAR* path	/* Pointer to the directory path */
 )
 {
+	EDPRO(edpro_f_opendir(dp, path));
 	FRESULT res;
 	FATFS *fs;
 	DEF_NAMBUF
@@ -5023,6 +5043,7 @@ FRESULT f_closedir (
 	DIR *dp		/* Pointer to the directory object to be closed */
 )
 {
+	EDPRO(edpro_f_closedir(dp));
 	FRESULT res;
 	FATFS *fs;
 
@@ -5054,6 +5075,7 @@ FRESULT f_readdir (
 	FILINFO* fno		/* Pointer to file information to return */
 )
 {
+	EDPRO(edpro_f_readdir(dp, fno));
 	FRESULT res;
 	FATFS *fs;
 	DEF_NAMBUF
@@ -5142,6 +5164,7 @@ FRESULT f_stat (
 	FILINFO* fno		/* Pointer to file information to return */
 )
 {
+	EDPRO(edpro_f_stat(path, fno));
 	FRESULT res;
 	DIR dj;
 	DEF_NAMBUF
@@ -5178,6 +5201,9 @@ FRESULT f_getfree (
 	FATFS** fatfs		/* Pointer to return pointer to corresponding filesystem object */
 )
 {
+#if GBASD_EVERDRIVE_PRO
+	if (edpro_on && FatFs[0]) { *fatfs = FatFs[0]; *nclst = FatFs[0]->free_clst; return FR_OK; }
+#endif
 	FRESULT res;
 	FATFS *fs;
 	DWORD nfree, clst, stat;
@@ -5313,6 +5339,7 @@ FRESULT f_truncate (
 	FIL* fp		/* Pointer to the file object */
 )
 {
+	EDPRO(edpro_f_truncate(fp));
 	FRESULT res;
 	FATFS *fs;
 	DWORD ncl;
@@ -5363,6 +5390,7 @@ FRESULT f_unlink (
 	const TCHAR* path		/* Pointer to the file or directory path */
 )
 {
+	EDPRO(edpro_f_unlink(path));
 	FRESULT res;
 	FATFS *fs;
 	DIR dj, sdj;
@@ -5457,6 +5485,7 @@ FRESULT f_mkdir (
 	const TCHAR* path		/* Pointer to the directory path */
 )
 {
+	EDPRO(edpro_f_mkdir(path));
 	FRESULT res;
 	FATFS *fs;
 	DIR dj;
@@ -5542,6 +5571,7 @@ FRESULT f_rename (
 	const TCHAR* path_new	/* Pointer to the new name */
 )
 {
+	EDPRO(edpro_f_rename(path_old, path_new));
 	FRESULT res;
 	FATFS *fs;
 	DIR djo, djn;
@@ -7530,6 +7560,7 @@ FRESULT test_contiguous_file (
 /*-----------------------------------------------------------------------*/
 FRESULT f_open_entry (FIL* fp, const DIR* parent, const FILINFO* fno)
 {
+	EDPRO(edpro_f_open_entry(fp, parent, fno));
 	FATFS *fs;
 	if (!fp || !parent || !fno) return FR_INVALID_OBJECT;
 	fs = parent->obj.fs;
@@ -7564,6 +7595,7 @@ FRESULT f_open_entry (FIL* fp, const DIR* parent, const FILINFO* fno)
 
 FRESULT f_opendir_entry (DIR* dp, const DIR* parent, const FILINFO* fno)
 {
+	EDPRO(edpro_f_opendir_entry(dp, parent, fno));
 	FATFS *fs;
 	if (!dp || !parent || !fno) return FR_INVALID_OBJECT;
 	fs = parent->obj.fs;

@@ -1,6 +1,6 @@
 # gbaSD
 
-SD card access for Game Boy Advance homebrew on three branches of flashcarts, with one
+SD card access for Game Boy Advance homebrew on four kinds of flashcarts, with one
 ROM for all of them:
 
 | Cart | Status |
@@ -10,10 +10,11 @@ ROM for all of them:
 | EZ-Flash Omega Definitive Edition | Working |
 | EverDrive GBA Mini | Expected to work, emulator-tested only |
 | EverDrive GBA X5 / X3 | Expected to work, not tested |
+| EverDrive GBA Pro | Expected to work, emulator-tested only; through FatFs calls only (see below) |
 
 Part of halimj's GBA apps: https://halimj.itch.io
 
-The cart is detected once at start-up (EverDrive, then Omega, then
+The cart is detected once at start-up (EverDrive GBA Pro, EverDrive, then Omega, then
 SuperCard).
 
 ## Contents
@@ -24,6 +25,7 @@ SuperCard).
 | `src/supercard_*`, `src/crc.c` | SuperCard SD driver (from SuperFW by David Guillen Fandos) |
 | `src/ezfo_driver.c` | EZ-Flash Omega driver |
 | `src/edgba_driver.c` | EverDrive GBA driver (port of krikzz's edio-gba) |
+| `src/edgba_pro.c` | EverDrive GBA Pro: files and clock through the cart's own firmware (`docs/everdrive-gba-pro.md`) |
 | `include/gbasd_config.h` | Build settings: timeouts, write retries, code placement |
 | `tests/models/` | Register-level models of the three carts for exact-ROM tests on mGBA |
 | `tests/check_ram_code.py` | Checks a linked ELF: code that runs while the Omega kernel is mapped must not reach the game ROM |

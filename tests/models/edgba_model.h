@@ -36,6 +36,9 @@
  * 0x08800000 (cart_ram.h) stick; any other ROM-space store with it on fails
  * (95), as does a CFG write that leaves it on while the SD card is used.
  */
+#ifdef EDGBA_PRO_MODEL
+#include "edgba_pro_model.h"   /* the EverDrive GBA Pro instead */
+#else
 #include "cart_ram.h"
 #include <mgba/internal/arm/arm.h>
 #include <stdio.h>
@@ -402,3 +405,4 @@ __attribute__((unused)) static void ed_report(FILE *f) {
           ed_cfg, ed_key, read_cmds, stop_cmds, sd_reads, sd_writes, ed_cfg_writes, ed_locked_writes, ed_rom_writes,
           ed_eep_writes, ed_crc_errors_sent, io_irq_overlaps);
 }
+#endif

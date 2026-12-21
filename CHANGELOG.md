@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **EverDrive GBA Pro** (`src/edgba_pro.c`, `docs/everdrive-gba-pro.md`): on
+  this cart the `f_` functions of `fatfs/ff.c` use the cart's own file
+  system, and `edpro_clock` / `edpro_set_clock` its real-time clock. Switch:
+  `GBASD_EVERDRIVE_PRO=1` for `fatfs/` and `src/`. Without it the cart is
+  recognised, but its card cannot be used.
 - **exFAT on large and full cards** (`fatfs/`, see `docs/fatfs.md` changes
   6 to 8 and `docs/large-cards.md`):
   - Fast free-cluster search (`GBASD_FF_FAST_EXFAT_FREE`, on): the

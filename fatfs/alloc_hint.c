@@ -4,6 +4,9 @@
 #if !FF_FS_READONLY
 
 #include "diskio.h"
+#if GBASD_EVERDRIVE_PRO
+#include "edgba_pro.h"
+#endif
 
 #if FF_MAX_SS == FF_MIN_SS
 #define AH_SS(fs) ((UINT)FF_MAX_SS)
@@ -51,6 +54,9 @@ int gbasd_alloc_hint(FATFS* fs, const TCHAR* path) {
   FSIZE_t len;
   FRESULT r;
 
+#if GBASD_EVERDRIVE_PRO
+  if (edpro_on) return 0;
+#endif
   if (fs && fs->last_clst >= 2 && fs->last_clst < fs->n_fatent) return 0; /* FatFs has a hint (FSInfo, an allocation) */
   r = f_opendir(&d, path);
   if (r == FR_NO_PATH || r == FR_NO_FILE) return 0;

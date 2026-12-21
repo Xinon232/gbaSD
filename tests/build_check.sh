@@ -27,7 +27,8 @@ build() {
     # exfat_repair.c: GCC 16 at -O3 -marm takes s.o0 for maybe uninitialized
     # (a false report: it is set before any entry of a set is used; the file
     # is the apps' copy, unchanged)
-    case $f in *exfat_repair.c) quiet=-Wno-maybe-uninitialized ;; *) quiet= ;; esac
+    # (ff.c at -O2 with the EverDrive GBA Pro: sp.sect, set together with sp.n)
+    case $f in *exfat_repair.c|*/ff.c) quiet=-Wno-maybe-uninitialized ;; *) quiet= ;; esac
     "$CC" $COMMON "$@" $quiet -Ifatfs -I"$OUT/conf-$name" -c "$f" -o "$OUT/$name-fatfs-$(basename "$f").o"
   done
   for f in src/*.s; do   # assembly with C preprocessor directives
@@ -37,7 +38,8 @@ build() {
 }
 
 build default -mthumb -O2
-build gbamp3 -marm -O3 -mlong-calls -DGBASD_FF_MULTI_BUF=4 \
+build default -mthumb -O2 -DGBASD_EVERDRIVE_PRO=1 -Ifatfs -I"$OUT/conf-default"
+build gbamp3 -marm -O3 -mlong-calls -DGBASD_EVERDRIVE_PRO=1 -Ifatfs -I"$OUT/conf-gbamp3" -DGBASD_FF_MULTI_BUF=4 \
   -DGBASD_SC_IDLE_TIMEOUT=0x8000 -DGBASD_SC_DATA_TIMEOUT=0x4000 \
   -DGBASD_SC_WRITE_RETRIES=0 -DGBASD_SC_MAX_WRITE_BLOCKS=16 \
   '-DGBASD_SC_FAST_FN=__attribute__((section(".iwram"),noinline,noclone))' \

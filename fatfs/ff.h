@@ -26,7 +26,11 @@
 extern "C" {
 #endif
 
+#ifdef GBASD_FFCONF		/* gbaSD: another name for it (the test models) */
+#include GBASD_FFCONF
+#else
 #include "ffconf.h"		/* FatFs configuration options */
+#endif
 
 #if FF_DEFINED != FFCONF_DEF
 #error Wrong configuration file (ffconf.h).
@@ -44,6 +48,9 @@ extern "C" {
 #endif
 #ifndef GBASD_FF_OPEN_ENTRY
 #define GBASD_FF_OPEN_ENTRY	0	/* 1: f_open_entry / f_opendir_entry (FILINFO gets fstat, fclust) */
+#endif
+#ifndef GBASD_EVERDRIVE_PRO
+#define GBASD_EVERDRIVE_PRO	0	/* 1: on an EverDrive GBA Pro the f_ functions use the cart's own file system (src/edgba_pro.c; set it for src/ too) */
 #endif
 #ifndef GBASD_FF_FAT_STRETCH_FIX
 #define GBASD_FF_FAT_STRETCH_FIX	1	/* 0 only in tests: FAT folder growth links the new cluster before clearing it (R0.15) */

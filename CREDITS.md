@@ -15,6 +15,10 @@
   (`everdrive.c`, `disk.c`) by krikzz, github.com/krikzz/gba-ed-pub,
   Copyright (c) 2024 krikzz, MIT licence (notice kept in the file). Changes
   by halimj, GPL-3.0-or-later.
+- **EverDrive GBA Pro** (`src/edgba_pro.c`): commands and registers after
+  gba-pro-pub (`edio/everdrive.c`) by krikzz, github.com/krikzz/gba-pro-pub,
+  Copyright (c) 2025 krikzz, MIT licence (notice kept in the file). Written
+  by halimj, GPL-3.0-or-later.
 - **FatFs** (`fatfs/ff.c`, `fatfs/ff.h`, `fatfs/ffunicode.c`,
   `fatfs/ffsystem.c`, `fatfs/diskio.h`, and `fatfs/ffconf_example.h` from
   its `ffconf.h`): FatFs R0.15 w/patch1 by ChaN, elm-chan.org/fsw/ff,
