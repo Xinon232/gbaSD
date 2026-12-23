@@ -11,7 +11,9 @@
  * an MCU write into the program itself, a read of an empty FIFO.
  * Options (env): SD_IMAGE (empty: no card), SD_ALLOW_INDEX_WRITES (otherwise
  * writes stay in memory), EDPRO_FAIL_READ (the n-th file read fails) with
- * EDPRO_FAIL_COUNT, SD_READONLY (every write fails), EDPRO_TRACE=1 (every command), EDPRO_TIME (YYMMDDhhmmss) or RTC
+ * EDPRO_FAIL_COUNT, EDPRO_FAIL_CHANGE (the n-th new folder, deletion or file
+ * copy fails, a copy half way; EDPRO_FAIL_COUNT too), EDPRO_CUT (at the n-th
+ * the power goes: exit code 77), SD_READONLY (every write fails), EDPRO_TRACE=1 (every command), EDPRO_TIME (YYMMDDhhmmss) or RTC
  * (unix seconds): the clock. */
 #include <mgba/internal/arm/arm.h>
 #include <stdio.h>
@@ -116,7 +118,7 @@ static uint8_t *ep_ram_for(uint32_t at, uint32_t n, int write) {
 /* ---- the MCU ---- */
 static uint8_t *ep_in_buf; static unsigned ep_in_n, ep_in_cap;       /* from the GBA, not used yet */
 static uint8_t ep_out[70000]; static unsigned ep_out_r, ep_out_w;    /* to the GBA */
-static unsigned ep_mode = 0xAA, ep_strobe, ep_status, ep_trace, ep_mounted, ep_reads_done, ep_fail_read, ep_fail_count = 1;
+static unsigned ep_mode = 0xAA, ep_strobe, ep_status, ep_trace, ep_mounted, ep_reads_done, ep_fail_read, ep_fail_count = 1, ep_fail_change, ep_cut, ep_changes;
 static uint64_t ep_busy_until; static unsigned ep_dma_busy, ep_dma_checks;
 static FATFS ep_fs; static FIL ep_file; static unsigned ep_open;
 static FILINFO *ep_dir; static unsigned ep_dir_n, ep_dir_cap;
@@ -215,6 +217,14 @@ static unsigned ep_step(void) {
   if (c != 0x10 && c != 0x14 && c != 0x15 && !image_file) { ep_take(at); ep_status = 3; if (c == 0xD0) ep_send8(3); return 1; }
   if (getenv("SD_READONLY") && ep_fs.wflag) { ep_fs.wflag = 0; ep_fs.winsect = (LBA_t)-1; }   /* a failed write leaves nothing behind */
   if (c >= 0xC0 && !ep_mounted) { ep_mounted = 1; ep_status = f_mount(&ep_fs, "", 1); }
+  unsigned fails = 0, cut = 0;
+  if (c == 0xD2 || c == 0xD3 || c == 0xD6) {
+    ep_changes++;
+    fails = ep_fail_change && ep_changes >= ep_fail_change && ep_changes < ep_fail_change + ep_fail_count;
+    cut = ep_cut && ep_changes == ep_cut;
+    if (c != 0xD6 && cut) { fflush(image_file); exit(77); }
+    if (c != 0xD6 && fails) { ep_status = 1; return ep_take(at); }
+  }
   switch (c) {
   case 0x10: { uint8_t r[4] = {0x5A, 0, 0x24, (uint8_t)ep_status}; ep_take(at); ep_send(r, 4); return 1; }
   case 0x14: {
@@ -262,7 +272,7 @@ static unsigned ep_step(void) {
     static FIL s, d; static uint8_t buf[32768]; UINT k = 0, w = 0; FRESULT r = f_open(&s, p[0], FA_READ);
     if (!r) {
       r = f_open(&d, p[1], (BYTE)opt);
-      while (!r) { r = f_read(&s, buf, sizeof buf, &k); if (r || !k) break; r = f_write(&d, buf, k, &w); if (!r && w != k) r = FR_DENIED; ep_wait(k * 6, 0); }
+      while (!r) { r = f_read(&s, buf, sizeof buf, &k); if (r || !k) break; if (fails || cut) k /= 2; r = f_write(&d, buf, k, &w); if (cut) { fflush(image_file); exit(77); } if (fails) r = FR_DISK_ERR; if (!r && w != k) r = FR_DENIED; ep_wait(k * 6, 0); }
       if (d.obj.fs) { FRESULT q = f_close(&d); if (!r) r = q; }
       f_close(&s);
     }
@@ -350,6 +360,8 @@ static void model_install(struct mCore *c) {
     sdimage = malloc(1);
   }
   if ((p = getenv("EDPRO_FAIL_READ"))) ep_fail_read = (unsigned)strtoul(p, 0, 0);
+  if ((p = getenv("EDPRO_FAIL_CHANGE"))) ep_fail_change = (unsigned)strtoul(p, 0, 0);
+  if ((p = getenv("EDPRO_CUT"))) ep_cut = (unsigned)strtoul(p, 0, 0);
   if ((p = getenv("EDPRO_FAIL_COUNT"))) ep_fail_count = (unsigned)strtoul(p, 0, 0);
   ep_trace = getenv("EDPRO_TRACE") != NULL;
   ep_ram = calloc(1, EP_RAM); if (!ep_ram) exit(98);

@@ -30,6 +30,7 @@ SuperCard).
 | `tests/models/` | Register-level models of the three carts for exact-ROM tests on mGBA |
 | `tests/check_ram_code.py` | Checks a linked ELF: code that runs while the Omega kernel is mapped must not reach the game ROM |
 | `tests/build_check.sh` | Compiles the library in the default and the gbamp3 configuration |
+| `tests/pro_rename/` | Folders renamed on the EverDrive GBA Pro, with an error or a power cut at every step |
 | `tests/host/` | Host tests of the SuperCard driver against a scripted card |
 | `tests/large_cards/` | Sparse SD card images of 32 GiB to 2 TiB (FAT32, exFAT, SD layout, files at the far end) and their host and emulator tests (`docs/large-cards.md`) |
 | `docs/` | How each driver works, its limits and a hardware test checklist |

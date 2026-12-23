@@ -41,9 +41,10 @@
  *    (as for the Omega).
  *  - Every wait is bounded.
  *  - The MCU has no truncate and no rename: a truncated file is written
- *    again, a renamed file is copied and the old one deleted. Folders cannot
- *    be renamed (FR_DENIED). Free space is not reported: f_getfree says
- *    32 GB; a full card shows as a failed write. */
+ *    again, a renamed file is copied and the old one deleted. A renamed
+ *    folder: a new folder, then file by file so (move_dir). Free space is
+ *    not reported: f_getfree says 32 GB; a full card shows as a failed
+ *    write. */
 #include <string.h>
 #if defined(GBASD_EVERDRIVE_PRO) && GBASD_EVERDRIVE_PRO
 #include "ff.h"
@@ -59,6 +60,13 @@ extern void GBASD_PRO_POLL_FN(void);
 #endif
 #ifndef GBASD_PRO_POLL
 #define GBASD_PRO_POLL() do { } while (0)  /* called between pieces of a long read or write (a player feeds its sound) */
+#endif
+
+#ifdef GBASD_PRO_MOVE_FN         /* the app's: void f(unsigned done, unsigned files), while a folder is renamed */
+extern void GBASD_PRO_MOVE_FN(unsigned done, unsigned files);
+#define GBASD_PRO_MOVE(d, n) GBASD_PRO_MOVE_FN(d, n)
+#else
+#define GBASD_PRO_MOVE(d, n) do { } while (0)
 #endif
 
 #define R16(a) (*(volatile uint16_t *)(a))
@@ -360,23 +368,25 @@ static DWORD mark(void) {
 
 static FRESULT err_of(unsigned r) { return r <= 19 ? (FRESULT)r : FR_DISK_ERR; }
 
-/* A command with an optional byte before a path, and its result. */
-static void tx_path(const char *s) {
+/* A command with an optional byte before a path (s, then t), and its result. */
+static void tx_path(const char *s, const char *t) {
   uint8_t c[256];                                    /* (the path may be in the cart RAM: read before the command starts) */
   uint16_t n = 0;
-  while (n < 255 && s[n]) { c[n] = (uint8_t)s[n]; n++; }
+  while (n < 255 && *s) c[n++] = (uint8_t)*s++;
+  while (n < 255 && *t) c[n++] = (uint8_t)*t++;
   tx(&n, 2);
   tx(c, n);
 }
-static unsigned path_cmd(unsigned c, int opt, const char *s) {
+static unsigned path_cmd2(unsigned c, int opt, const char *s, const char *t) {
   uint32_t w = begin();
   cmd(c);
   if (opt >= 0) { uint8_t o = (uint8_t)opt; tx(&o, 1); }
-  tx_path(s);
+  tx_path(s, t);
   unsigned r = status();
   end(w);
   return r;
 }
+static unsigned path_cmd(unsigned c, int opt, const char *s) { return path_cmd2(c, opt, s, ""); }
 
 static FRESULT close_cur(void) {
   if (!cur_file) return FR_OK;
@@ -635,7 +645,7 @@ FRESULT edpro_f_stat(const TCHAR *path, FILINFO *fi) {
   if ((r = edpro_f_flush())) return r;
   uint32_t w = begin();
   cmd(CMD_FINFO);
-  tx_path(tmp);
+  tx_path(tmp, "");
   r = rx_info(fi, 1);
   end(w);
   return r;
@@ -662,6 +672,17 @@ FRESULT edpro_f_opendir(DIR *dp, const TCHAR *path) {
   return r ? r : open_dir(dp);
 }
 
+/* The MCU loads the folder s + t; its entries: cur_count. */
+static FRESULT load(const char *s, const char *t) {
+  FRESULT r = err_of(path_cmd2(CMD_DIR_LD, 0, s, t));
+  if (r) return r;
+  uint32_t w = begin();
+  cmd(CMD_DIR_SIZE);
+  unsigned bad = rx(&cur_count, 2);
+  end(w);
+  return bad ? FR_DISK_ERR : FR_OK;
+}
+
 static FRESULT load_dir(DIR *dp) {
   FRESULT r = keep(1, &dp->obj);
   if (r) return r;
@@ -669,13 +690,7 @@ static FRESULT load_dir(DIR *dp) {
   if (cur_dir == id) return FR_OK;
   if ((r = edpro_f_flush())) return r;
   cur_dir = 0;
-  r = err_of(path_cmd(CMD_DIR_LD, 0, slot_path(1, id)));
-  if (r) return r;
-  uint32_t w = begin();
-  cmd(CMD_DIR_SIZE);
-  unsigned bad = rx(&cur_count, 2);
-  end(w);
-  if (bad) return FR_DISK_ERR;
+  if ((r = load(slot_path(1, id), ""))) return r;
   cur_dir = (uint16_t)id;
   return FR_OK;
 }
@@ -781,25 +796,100 @@ FRESULT edpro_f_mkdir(const TCHAR *path) {
   return err_of(path_cmd(CMD_DIR_MK, -1, tmp));
 }
 
-static unsigned copy_cmd(const char *from, const char *to, unsigned mode) {
+/* The file from + t is copied to to + t. */
+static FRESULT copy_cmd(const char *from, const char *to, const char *t, unsigned mode) {
   uint32_t w = begin();
   cmd(CMD_FCP);
   FIFODATA = (uint16_t)mode;
-  tx_path(from);
-  tx_path(to);
+  tx_path(from, t);
+  tx_path(to, t);
   unsigned r = status();
   end(w);
-  return r;
+  return err_of(r);
 }
 
-/* from, to: numbers of paths. */
-static FRESULT move_file(unsigned from, unsigned to) {
-  FRESULT r = err_of(copy_cmd(slot_path(0, from), slot_path(0, to), FA_WRITE | FA_CREATE_NEW));
+/* The file from + t becomes to + t: copied, then the old one deleted. */
+static FRESULT move_path(const char *from, const char *to, const char *t) {
+  FRESULT r = copy_cmd(from, to, t, FA_WRITE | FA_CREATE_NEW);
   if (r) {
-    if (r != FR_EXIST) path_cmd(CMD_DEL, -1, slot_path(0, to));   /* half a copy */
+    if (r != FR_EXIST) path_cmd2(CMD_DEL, -1, to, t);   /* half a copy */
     return r;
   }
-  return err_of(path_cmd(CMD_DEL, -1, slot_path(0, from)));
+  return err_of(path_cmd2(CMD_DEL, -1, from, t));
+}
+/* from, to: numbers of paths. */
+static FRESULT move_file(unsigned from, unsigned to) { return move_path(slot_path(0, from), slot_path(0, to), ""); }
+
+/* ---- a folder's new name ----
+ * The MCU cannot rename: the new folder is made and the files go there one
+ * by one, each deleted only after its copy is complete. So the card needs
+ * room for the largest file only, and a power cut loses nothing (the files
+ * are then in both folders).
+ *  LOOK: nothing is changed; the files are counted, and what would stop the
+ *        move halfway is found: paths too long, folders too deep, write
+ *        protection.
+ *  MOVE: from -> to.
+ *  BACK: after an error, what MOVE did is undone; what cannot be moved
+ *        stays where it is. */
+#define MOVE_DEPTH 16u
+enum { LOOK, MOVE, BACK };
+static FRESULT walk_dir(const char *from, const char *to, unsigned what, unsigned *files) {
+  char t[SLOT_BYTES];                                /* where it is, below from and to: "", "/a", "/a/b" */
+  uint16_t at[MOVE_DEPTH];                           /* the next entry of each folder (moved ones are gone) */
+  unsigned depth = 0, n = 0, done = 0, room = strlen(from), k = strlen(to);
+  FRESULT r;
+  room = SLOT_BYTES - (room > k ? room : k);
+  t[0] = 0; at[0] = 0;
+  if (what != LOOK && (r = err_of(path_cmd(CMD_DIR_MK, -1, to))) && !(what == BACK && r == FR_EXIST)) return r;
+  for (unsigned fresh = 1;;) {
+    FILINFO fi;
+    if (fresh && (r = load(from, t))) return r;
+    fresh = what != LOOK;
+    if (at[depth] >= cur_count) {                    /* the folder's end */
+      unsigned gone = what != LOOK && !path_cmd2(CMD_DEL, -1, from, t);   /* (it stays when something is left in it) */
+      if (!depth) break;
+      while (t[--n] != '/') { }
+      t[n] = 0;
+      if (!gone) at[depth - 1]++;
+      depth--; fresh = 1;
+      continue;
+    }
+    if ((r = dir_entry(at[depth], &fi))) return r;   /* its name: tmp */
+    if (tmp[0] == '.' && (!tmp[1] || (tmp[1] == '.' && !tmp[2]))) { at[depth]++; continue; }
+    k = strlen(tmp);
+    if (n + 1 + k >= room) return FR_INVALID_NAME;
+    if (what == LOOK && (fi.fattrib & AM_RDO)) return FR_WRITE_PROTECTED;
+    t[n] = '/';
+    memcpy(t + n + 1, tmp, k + 1);
+    if (fi.fattrib & AM_DIR) {
+      if (depth + 1 >= MOVE_DEPTH) return FR_INVALID_NAME;
+      if (what != LOOK && (r = err_of(path_cmd2(CMD_DIR_MK, -1, to, t))) && !(what == BACK && r == FR_EXIST)) return r;
+      n += 1 + k;
+      at[++depth] = 0; fresh = 1;
+      continue;
+    }
+    if (what == LOOK) { ++*files; at[depth]++; }
+    else {
+      if (what == MOVE) GBASD_PRO_MOVE(done, *files);
+      r = move_path(from, to, t);
+      if (r && what == MOVE) return r;
+      if (r) at[depth]++;
+      done++;
+    }
+    t[n] = 0;
+  }
+  return FR_OK;
+}
+
+/* from, to: numbers of folders' paths. */
+static FRESULT move_dir(unsigned from, unsigned to) {
+  const char *a = slot_path(1, from), *b = slot_path(1, to);
+  unsigned files = 0;
+  FRESULT r = err_of(path_cmd(CMD_DTEST, -1, b));    /* (made below: must not be there) */
+  if (!r) return FR_EXIST;
+  if ((r = walk_dir(a, b, LOOK, &files))) return r;
+  if ((r = walk_dir(a, b, MOVE, &files)) && r != FR_EXIST) walk_dir(b, a, BACK, &files);
+  return r;
 }
 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
@@ -808,25 +898,29 @@ FRESULT edpro_f_rename(const TCHAR *from, const TCHAR *to) {
   FILINFO fi;
   FRESULT r = edpro_f_stat(from, &fi);
   if (r) return r;
-  if (fi.fattrib & AM_DIR) return FR_DENIED;
+  unsigned dir = (fi.fattrib & AM_DIR) != 0;
+  FRESULT (*move)(unsigned, unsigned) = dir ? move_dir : move_file;
+  if (dir && (fi.fattrib & AM_RDO)) return FR_WRITE_PROTECTED;
   if ((r = close_cur())) return r;
   changed();
   take_path(from);
-  unsigned a = new_id(0);
+  unsigned a = new_id(dir);
   if ((r = take_path(to))) return r;
   if (!tmp[0]) return FR_INVALID_NAME;
-  unsigned b = new_id(0), i = 0;
-  const char *p = slot_path(0, a);
+  unsigned b = new_id(dir), i = 0;
+  const char *p = slot_path(dir, a);
   while (p[i] && lower(p[i]) == lower(tmp[i])) i++;
-  if (p[i] || tmp[i]) return move_file(a, b);
+  if (dir && !p[i] && tmp[i] == '/') return FR_INVALID_NAME;   /* into itself */
+  if (p[i] || tmp[i]) return move(a, b);
   if (!strcmp(p, tmp)) return FR_OK;
   /* only capitals change: through another name */
   unsigned n = strlen(tmp);
   if (n + 5 >= SLOT_BYTES) return FR_INVALID_NAME;
   memcpy(tmp + n, ".ren", 5);
-  unsigned c = new_id(0);
-  if ((r = move_file(a, c))) return r;
-  return move_file(c, b);
+  unsigned c = new_id(dir);
+  if ((r = move(a, c))) return r;
+  if ((r = move(c, b))) move(c, a);
+  return r;
 }
 
 /* The file ends at fptr: written again from its start. */
@@ -863,7 +957,7 @@ FRESULT edpro_f_truncate(FIL *fp) {
       at += k2;
     }
     if (!r) r = close_cur();
-    if (!r) r = err_of(copy_cmd(slot_path(0, other), slot_path(0, id), FA_WRITE | FA_CREATE_ALWAYS));
+    if (!r) r = copy_cmd(slot_path(0, other), slot_path(0, id), "", FA_WRITE | FA_CREATE_ALWAYS);
     if (!r) path_cmd(CMD_DEL, -1, slot_path(0, other));   /* (on an error the copy stays) */
   } else {
     if (n) {
