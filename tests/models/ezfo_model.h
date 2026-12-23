@@ -260,6 +260,12 @@ static void ez_patch_irq_hook(struct mCore *c) {
     if (w == 0x03007FFC || w == 0x03FFFFFC) { c->rawWrite32(c, 0x08000000 + o, -1, 0x03007FF4); patched++; }
   }
   uint32_t stub = 0x08000000 + ((size + 15) & ~15u);
+  if (size >= 0x02000000) {                /* a full 32 MiB image: nothing lies behind it, so the last free 16 bytes inside it are used */
+    uint32_t free = 1;
+    for (uint32_t o = size - 16; o < size; o += 4) if (gba->memory.rom[o / 4] != 0xFFFFFFFFu && gba->memory.rom[o / 4]) free = 0;
+    if (!free) { fprintf(stderr, "EZFO MODEL: no free space at the end of a 32 MiB ROM for the menu's patch\n"); exit(61); }
+    stub = 0x08000000 + size - 16;
+  }
   c->rawWrite32(c, stub + 0, -1, (int32_t)0xE59F1004);  /* ldr r1,[pc,#4] */
   c->rawWrite32(c, stub + 4, -1, (int32_t)0xE5911000);  /* ldr r1,[r1]    */
   c->rawWrite32(c, stub + 8, -1, (int32_t)0xE12FFF11);  /* bx r1          */

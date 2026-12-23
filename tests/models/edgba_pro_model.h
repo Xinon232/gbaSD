@@ -16,6 +16,7 @@
  * the power goes: exit code 77), SD_READONLY (every write fails), EDPRO_TRACE=1 (every command), EDPRO_TIME (YYMMDDhhmmss) or RTC
  * (unix seconds): the clock. */
 #include <mgba/internal/arm/arm.h>
+#include <mgba/internal/gba/gba.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,7 +109,10 @@ static uint32_t ep_ram_get(uint32_t a, unsigned n) {
 static uint8_t *ep_ram_for(uint32_t at, uint32_t n, int write) {
   if (at >= EP_RAM || n > EP_RAM - at) ep_fail(84, "MCU access outside the cart RAM", at);
   if (write) {
-    if (at < model_core->romSize(model_core)) ep_fail(85, "MCU write into the program", at);
+    if (at < model_core->romSize(model_core)) {  /* a 32 MiB image fills the cart: only what it leaves empty (0xFF) may be written */
+      const uint8_t *rom = (const uint8_t *)((struct GBA *)model_core->board)->memory.rom;
+      for (uint32_t i = 0; i < n; i++) if (rom[at + i] != 0xFF) ep_fail(85, "MCU write into the program", at + i);
+    }
     if (at < ep_lo) ep_lo = at;
     if (at + n > ep_hi) ep_hi = at + n;
   }

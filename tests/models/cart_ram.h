@@ -14,7 +14,14 @@
 #define CART_RAM_HI 0x09000000u
 static uint16_t cart_ram[(CART_RAM_HI - CART_RAM_LO) / 2];
 static unsigned cart_ram_ready, cart_ram_stores;
-static int cart_ram_in(uint32_t a) { return a >= CART_RAM_LO && a < CART_RAM_HI; }
+/* CART_RAM_OFF=1: the app's ROM image fills this range itself (images above
+ * 8 MiB), so loads there come from the image and nothing is spare. */
+static int cart_ram_in(uint32_t a) {
+  static int off = -1;
+  if (a < CART_RAM_LO || a >= CART_RAM_HI) return 0;
+  if (off < 0) off = getenv("CART_RAM_OFF") != NULL;
+  return !off;
+}
 static uint16_t *cart_ram_at(uint32_t a) {
   if (!cart_ram_ready) { memset(cart_ram, 0xff, sizeof(cart_ram)); cart_ram_ready = 1; }
   return &cart_ram[(a - CART_RAM_LO) >> 1];

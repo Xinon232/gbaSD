@@ -76,7 +76,10 @@
 #define PAGE_KERNEL_BLUE 0x0001u
 #define SD_WINDOW 0x09E00000u
 #define SD_BUSY 0xEEE1u
-#define SD_TIMEOUT 0x100000u /* kernel Wait_SD_Response */
+#ifndef GBASD_EZFO_TIMEOUT
+#define GBASD_EZFO_TIMEOUT 0x100000u /* kernel Wait_SD_Response: polls, almost two seconds */
+#endif
+#define SD_TIMEOUT (GBASD_EZFO_TIMEOUT)
 
 struct ezfo_probe ezfo_probe_info;
 volatile uint8_t ezfo_busy;
