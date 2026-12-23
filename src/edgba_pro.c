@@ -66,7 +66,7 @@ extern void GBASD_PRO_POLL_FN(void);
 extern void GBASD_PRO_MOVE_FN(unsigned done, unsigned files);
 #define GBASD_PRO_MOVE(d, n) GBASD_PRO_MOVE_FN(d, n)
 #else
-#define GBASD_PRO_MOVE(d, n) do { } while (0)
+#define GBASD_PRO_MOVE(d, n) ((void)(d), (void)(n))
 #endif
 
 #define R16(a) (*(volatile uint16_t *)(a))
