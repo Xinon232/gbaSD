@@ -40,6 +40,8 @@ This card apparently needs the four accesses of one 16-bit value to arrive as on
 
 The shortest run that works is still damaged by DMA, so **no DMA may run while a SuperCard is read**.
 
+Only the timing matters, not the channel. A DMA that starts and finishes outside `cart_read` is harmless (an immediate DMA3 copy from the main program, for example). Any of DMA 0 to 3 that transfers during a read is not safe, including one already armed for sound, HBlank or VBlank, and one started from an interrupt handler.
+
 ### Other carts
 
 From reading the code; **not tested**:
@@ -51,6 +53,12 @@ gbamp3 plays sound while it reads **without any sound DMA**: its timer interrupt
 
 ## What the app must do around `cart_read`
 
+Pick **one** of the two ways.
+
+### A. Stop everything (simplest)
+
+For apps that need no sound or line effects during a read:
+
 ```c
 u16 ime = REG_IME;  REG_IME = 0;
 u16 dma0 = REG_DMA0CNT_H;  REG_DMA0CNT_H = dma0 & 0x7FFF;   // same for DMA 1, 2, 3
@@ -59,10 +67,28 @@ REG_DMA0CNT_H = dma0;
 REG_IME = ime;
 ```
 
-- If reads are frequent, replace the DMA instead of only stopping it: a timer interrupt feeds the sound FIFOs with the CPU (16 bytes each, every 16 samples, as gbamp3 does), an HBlank interrupt writes line effects. Point DMA0's source at the next line before enabling it again.
-- On SuperCard, handlers and their data must be in RAM: the ROM is hidden while the card is mapped.
+### B. Stop the DMA, keep interrupts (sound and line effects go on)
+
+The CPU does the DMA's job while the card is read. **Do not set `REG_IME = 0` here**, or the handlers never run. An outline, not code to paste:
+
+```c
+u16 dma0 = REG_DMA0CNT_H, dma1 = REG_DMA1CNT_H;
+REG_DMA0CNT_H = dma0 & 0x7FFF;          // line effect off (same for any other DMA in use)
+REG_DMA1CNT_H = dma1 & 0x7FFF;          // sound DMA off
+start_stand_ins();                      // your code: enable the timer and HBlank interrupts
+unsigned err = cart_read(buffer, lba, count);
+stop_stand_ins();                       // your code
+REG_DMA0SAD = next_line_source();       // continue at the next line, not at the top
+REG_DMA1CNT_H = dma1;
+REG_DMA0CNT_H = dma0;
+```
+
+- Sound: a timer interrupt writes 16 bytes to the FIFO every 16 samples, as gbamp3 does.
+- Line effects: an HBlank interrupt writes the next line's values.
+- On SuperCard the ROM is hidden during the read, so the interrupt vector, every enabled handler and their data must be in RAM. Disable any other interrupt in `REG_IE` for that time.
 - On the Omega, gbaSD masks interrupts for each command. Set `ezfo_irq_live = 1` to keep them, only if every handler is in RAM.
-- gbaSD uses no DMA channel for its own transfers.
+
+gbaSD uses no DMA channel for its own transfers.
 
 ## IWRAM: where gbaSD expects its code
 
