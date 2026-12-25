@@ -35,6 +35,12 @@ SuperCard).
 | `tests/large_cards/` | Sparse SD card images of 32 GiB to 2 TiB (FAT32, exFAT, SD layout, files at the far end) and their host and emulator tests (`docs/large-cards.md`) |
 | `docs/` | How each driver works, its limits and a hardware test checklist |
 
+## Read this before streaming from the card
+
+**A running DMA (sound, HBlank effects) can damage SuperCard reads**, and emulators do not show it. Stop every DMA channel around `cart_read`, or stand in for it with interrupts. Keep the read routines in IWRAM for speed. The EverDrive GBA Pro offers files, not sectors.
+
+[docs/troubleshooting.md](docs/troubleshooting.md) has the measurements, the code, a diagnosis checklist and a prompt for integrating gbaSD with an LLM.
+
 ## Using it
 
 Plain C, no engine dependency. Add the repository as a submodule, compile
