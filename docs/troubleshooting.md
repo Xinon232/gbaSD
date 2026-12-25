@@ -40,7 +40,7 @@ REG_DMA0CNT_H = dma0;
 REG_IME = ime;
 ```
 
-- If reads are frequent, replace the DMA instead of only stopping it: a timer interrupt feeds the sound FIFOs (16 bytes each, every 16 samples), an HBlank interrupt writes line effects. Point DMA0's source at the next line before enabling it again.
+- If reads are frequent, replace the DMA instead of only stopping it: a timer interrupt feeds the sound FIFOs with the CPU (16 bytes each, every 16 samples, as gbamp3 does), an HBlank interrupt writes line effects. Point DMA0's source at the next line before enabling it again.
 - On SuperCard, handlers and their data must be in RAM: the ROM is hidden while the card is mapped.
 - On the Omega, gbaSD masks interrupts for each command. Set `ezfo_irq_live = 1` to keep them, only if every handler is in RAM.
 - gbaSD uses no DMA channel for its own transfers.
