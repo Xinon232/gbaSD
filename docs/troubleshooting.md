@@ -20,7 +20,15 @@ Measured on a SuperChis Prime with a test ROM built on gbaSD, reading 512 sector
 
 An app that stopped its sound DMA but left an HBlank DMA running still got bad sectors. With both stopped: 3606 sectors read, 0 bad.
 
-Not known: the exact cause (probably DMA taking the bus mid-transfer), and whether the Omega or EverDrive are affected. gbamp3 keeps sound DMA running while reading; why that works there is not verified, and it does not check checksums.
+### Cause, and other carts
+
+From reading the code; **not proven by a test**:
+
+- The SuperCard reader takes one step of the SD data stream per bus access, in 8-register `ldmia` bursts (`src/supercard_io.s`). The sound DMA in the test moved data from EWRAM to the sound FIFO and never touched the cart, yet data was damaged. A DMA can take the bus in the middle of a burst, and the CPU's next cart access then starts a new one; the likely explanation is that the SuperCard loses or gains a step there. Interrupts alone, which wait for the instruction to finish, caused no errors.
+- **EZ-Flash Omega:** the driver copies from a sector buffer by address (`copy_in`), so repeating an address should return the same data. Expected to be unaffected.
+- **EverDrive GBA (X5 type):** the data comes from a port, but `src/edgba_driver.c` notes that krikzz's own code reads the same addresses by DMA. Probably tolerant of it.
+
+gbamp3 plays sound while it reads **without any sound DMA**: its timer interrupt writes the FIFOs with the CPU (`sound_irq` / `feed16` in `player/src/main.c`). That is a working pattern for SuperCard.
 
 ## What the app must do around `cart_read`
 
