@@ -20,11 +20,30 @@ Measured on a SuperChis Prime with a test ROM built on gbaSD, reading 512 sector
 
 An app that stopped its sound DMA but left an HBlank DMA running still got bad sectors. With both stopped: 3606 sectors read, 0 bad.
 
-### Cause, and other carts
+### Changing the read routine does not help
 
-From reading the code; **not proven by a test**:
+Measured on the same SuperChis Prime, 512 sectors per row, each way of reading without and with the sound DMA. The routine takes 16 data bits from every fourth 16-bit cart access:
 
-- The SuperCard reader takes one step of the SD data stream per bus access, in 8-register `ldmia` bursts (`src/supercard_io.s`). The sound DMA in the test moved data from EWRAM to the sound FIFO and never touched the cart, yet data was damaged. A DMA can take the bus in the middle of a burst, and the CPU's next cart access then starts a new one; the likely explanation is that the SuperCard loses or gains a step there. Interrupts alone, which wait for the instruction to finish, caused no errors.
+| Unbroken 16-bit accesses per instruction | Without DMA | With sound DMA |
+|---|---|---|
+| 16 (`ldmia` of 8 registers, gbaSD's reader) | works | damaged |
+| 8 (`ldmia` of 4) | works | damaged |
+| 4 (`ldmia` of 2) | works | damaged |
+| 2 (`ldr`) | fails | fails |
+| 1 (`ldrh`) | fails | fails |
+
+Also measured: an HBlank DMA alone damages reads, and a sound DMA whose source is in IWRAM damages them too.
+
+### Cause
+
+This card apparently needs the four accesses of one 16-bit value to arrive as one unbroken run: splitting them into single or paired accesses fails even without DMA. A DMA that takes the bus in the middle of a run breaks it from outside. This fits every test but is a deduction; the cartridge pins were not measured.
+
+The shortest run that works is still damaged by DMA, so **no DMA may run while a SuperCard is read**.
+
+### Other carts
+
+From reading the code; **not tested**:
+
 - **EZ-Flash Omega:** the driver copies from a sector buffer by address (`copy_in`), so repeating an address should return the same data. Expected to be unaffected.
 - **EverDrive GBA (X5 type):** the data comes from a port, but `src/edgba_driver.c` notes that krikzz's own code reads the same addresses by DMA. Probably tolerant of it.
 
